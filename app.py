@@ -574,7 +574,7 @@ def home():
   var analyze=document.createElement("button");analyze.type="button";analyze.id="rxVisualAnalyzeBtn";analyze.textContent="Analyze clinical image";analyze.disabled=true;
   var consent=document.createElement("label");consent.id="rxVisualConsent";
   var check=document.createElement("input");check.type="checkbox";check.id="rxVisualConsentCheck";
-  var ctext=document.createElement("span");ctext.textContent="I confirm patient consent for image analysis. I have removed visible identifiers where possible. The photo is sent to the configured AI provider; RxDesk does not save it.";
+  var ctext=document.createElement("span");ctext.textContent="I confirm patient consent for image analysis. I have removed visible identifiers where possible. Upload one original photo of one affected area (not a collage or webpage screenshot). The photo is sent to the configured AI provider; RxDesk does not save it.";
   consent.appendChild(check);consent.appendChild(ctext);
   var preview=document.createElement("img");preview.id="rxVisualPreview";preview.alt="Selected clinical image preview";
   var status=document.createElement("span");status.id="rxVisualStatus";status.setAttribute("role","status");
@@ -602,7 +602,16 @@ def home():
    form.append("clinical_context",JSON.stringify(historyContext()));
    try{
     var response=await fetch("/api/visual-analyze",{method:"POST",body:form}),data=await response.json();
-    if(!response.ok)throw new Error(data.error||"Image analysis failed.");
+    if(!response.ok){
+     window.rxDeskVisualFindings="";
+     if(data.code==="visual_provider_refusal"){
+      result.textContent=(data.error||"The AI provider did not assess this image.")+"\n\n"+(data.next_steps||[]).map(function(x,i){return (i+1)+". "+x;}).join("\n")+"\n\n"+(data.burn_safety||"");
+      result.style.display="block";
+      status.textContent="No image assessment generated. Please use a single focused clinical photo or continue with text-based analysis.";
+      return;
+     }
+     throw new Error(data.error||"Image analysis failed.");
+    }
     window.rxDeskVisualFindings=data.analysis||"";
     result.textContent=(data.analysis||"No analysis was returned.")+"\n\n"+(data.note||"");
     result.style.display="block";status.textContent="Image assessment ready. It will be included in the next AI analysis.";
@@ -979,7 +988,7 @@ def visual_analyze():
             )
         reference_context = "\n\n".join(match_context) if match_context else "No close matching rows were retrieved from the uploaded clinical workbook."
 
-        system_prompt = """You are RxDesk's clinician-facing visual decision-support assistant. You support a qualified clinician; you do not replace examination, specialist review or local protocols. A photograph alone cannot establish a diagnosis, severity, burn depth, TBSA, infection or a safe treatment regimen.
+        system_prompt = """You are RxDesk's clinician-facing visual decision-support assistant. For photographs of skin conditions and accidental injuries, provide a neutral, non-graphic description of visible features when possible. If an image is unclear or the provider cannot assess it, state that plainly; never invent findings. You support a qualified clinician; you do not replace examination, specialist review or local protocols. A photograph alone cannot establish a diagnosis, severity, burn depth, TBSA, infection or a safe treatment regimen.
 
 IMAGE REVIEW:
 - First state the image type and technical quality (lighting, focus, distance, scale, occlusion, crop).
@@ -1038,7 +1047,39 @@ Keep the report concise and practical. State clearly that it is a visual decisio
         if not response.ok:
             app.logger.warning("Vision provider returned HTTP %s", response.status_code)
             return jsonify(error="Image provider error. Check the configured vision model and API account. RxDesk did not save the image."), 502
-        content = response.json().get("choices", [{}])[0].get("message", {}).get("content", "")
+        provider_json = response.json()
+        choice = (provider_json.get("choices") or [{}])[0]
+        message = choice.get("message") or {}
+        content = message.get("content", "")
+        refusal = message.get("refusal")
+        finish_reason = choice.get("finish_reason")
+        refusal_phrases = (
+            "i'm unable to assist with that",
+            "i am unable to assist with that",
+            "i can't help with that",
+            "i cannot help with that",
+            "i'm sorry, but i can't",
+        )
+        appears_refusal = bool(refusal) or finish_reason == "content_filter" or (
+            isinstance(content, str) and any(phrase in content.lower() for phrase in refusal_phrases)
+        )
+        if appears_refusal:
+            app.logger.warning("Vision provider declined the image assessment (refusal/content filter).")
+            return jsonify(
+                code="visual_provider_refusal",
+                error="The AI provider did not produce an image assessment for this upload. No diagnosis or visual findings were generated.",
+                next_steps=[
+                    "Use one original, clear photo of one affected body area, not a webpage screenshot, collage, or several different patients.",
+                    "Keep the camera focused, use good lighting, include a size reference beside (not on) the wound, and crop out faces, labels and identifiers.",
+                    "Add the time since injury, cause, body site, symptoms, relevant history and examination findings in the clinical context.",
+                    "You can still run the text-based clinical analysis using the patient's history and examination."
+                ],
+                burn_safety="If this is a burn with breathing difficulty, smoke exposure, facial or neck involvement, a deep/circumferential burn, chemical/electrical injury, severe pain, or a large area involved, arrange urgent in-person emergency/burn assessment. Do not delay care for an AI image review.",
+                image_processed=True,
+                image_stored=False,
+            ), 422
+        if not isinstance(content, str) or not content.strip():
+            return jsonify(error="The image model returned no readable analysis. Please try one clear photo of a single affected area."), 502
         if not isinstance(content, str) or not content.strip():
             return jsonify(error="The image model returned no readable analysis."), 502
 
