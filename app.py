@@ -152,7 +152,7 @@ def transcribe():
             "https://api.openai.com/v1/audio/transcriptions",
             headers={"Authorization": f"Bearer {OPENAI_API_KEY}"},
             files={"file": (audio.filename or "recording.webm", audio.stream, audio.mimetype or "application/octet-stream")},
-            data={"model": "gpt-transcribe", "language": language},
+            data=[("model", "gpt-transcribe"), ("languages", language)],
             timeout=120,
         )
         if not response.ok:
