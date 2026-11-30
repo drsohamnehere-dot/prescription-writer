@@ -23,7 +23,174 @@ def clean(value, limit=4000):
 @app.get("/")
 def home():
     html_path = Path(__file__).resolve().parent / "templates" / "index.html.gz"
-    return Response(gzip.decompress(html_path.read_bytes()), mimetype="text/html")
+    html = gzip.decompress(html_path.read_bytes()).decode("utf-8")
+    structured_report_ui = r"""
+<style>
+#aiOutput { display: none !important; }
+#rxStructuredReport { margin: 14px 0 8px; color: #182230; }
+.rx-report-intro { border: 1px solid #cbd9e8; border-left: 4px solid #285f9e; background: #f5f9ff; border-radius: 10px; padding: 12px 14px; margin: 0 0 12px; line-height: 1.5; font-size: 13px; }
+.rx-report-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: start; }
+.rx-report-card { min-width: 0; border: 1px solid #dce4ed; border-radius: 12px; background: #fff; padding: 14px 15px; box-shadow: 0 1px 3px rgba(20,35,55,.05); }
+.rx-report-card[data-section="1"], .rx-report-card[data-section="9"], .rx-report-card[data-section="10"], .rx-report-card[data-section="11"] { grid-column: 1 / -1; }
+.rx-report-heading { display: flex; align-items: flex-start; gap: 10px; margin: 0 0 10px; font-size: 15px; line-height: 1.35; font-weight: 750; color: #17375e; }
+.rx-report-number { flex: 0 0 27px; width: 27px; height: 27px; display: inline-flex; align-items: center; justify-content: center; border-radius: 8px; background: #eaf2fb; color: #174d82; font-size: 12px; font-weight: 800; }
+.rx-report-content { font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
+.rx-report-content p { margin: 5px 0; }
+.rx-report-content ul, .rx-report-content ol { margin: 6px 0 8px; padding-left: 20px; }
+.rx-report-content li { margin: 4px 0; padding-left: 2px; }
+.rx-report-content strong { color: #1d3553; }
+.rx-report-empty { color: #6b7280; font-style: italic; }
+.rx-report-status { font-size: 12px; color: #667085; margin: 0 0 10px; }
+@media (max-width: 760px) { .rx-report-grid { grid-template-columns: 1fr; } .rx-report-card[data-section] { grid-column: auto; } }
+@media print { #aiOutput { display:none!important; } .rx-report-card { break-inside:avoid; box-shadow:none; } }
+</style>
+<script>
+(function () {
+  function initRxStructuredReport() {
+    var source = document.getElementById("aiOutput");
+    if (!source || document.getElementById("rxStructuredReport")) return;
+    var report = document.createElement("section");
+    report.id = "rxStructuredReport";
+    report.setAttribute("aria-live", "polite");
+    source.insertAdjacentElement("afterend", report);
+
+    function addInline(parent, text) {
+      var pattern = /\*\*(.+?)\*\*/g, last = 0, match;
+      while ((match = pattern.exec(text)) !== null) {
+        if (match.index > last) parent.appendChild(document.createTextNode(text.slice(last, match.index)));
+        var strong = document.createElement("strong");
+        strong.textContent = match[1];
+        parent.appendChild(strong);
+        last = pattern.lastIndex;
+      }
+      if (last < text.length) parent.appendChild(document.createTextNode(text.slice(last)));
+    }
+
+    function renderBody(body, target) {
+      var lines = body.split(/\r?\n/), list = null;
+      lines.forEach(function (line) {
+        var trimmed = line.trim();
+        if (!trimmed) { list = null; return; }
+        var bullet = trimmed.match(/^[-•*]\s+(.*)$/);
+        var numbered = trimmed.match(/^\d+[.)]\s+(.*)$/);
+        if (bullet || numbered) {
+          if (!list) {
+            list = document.createElement(numbered && !bullet ? "ol" : "ul");
+            target.appendChild(list);
+          }
+          var li = document.createElement("li");
+          addInline(li, (bullet || numbered)[1]);
+          list.appendChild(li);
+        } else {
+          list = null;
+          var p = document.createElement("p");
+          addInline(p, trimmed.replace(/^>\s*/, ""));
+          target.appendChild(p);
+        }
+      });
+    }
+
+    function render(text) {
+      report.replaceChildren();
+      var raw = String(text || "").trim();
+      if (!raw) {
+        var empty = document.createElement("p");
+        empty.className = "rx-report-empty";
+        empty.textContent = "Your structured clinical analysis will appear here after you run the analyzer.";
+        report.appendChild(empty);
+        return;
+      }
+
+      var lines = raw.split(/\r?\n/);
+      var headingPattern = /^\s*(?:#{1,6}\s*)?(\d{1,2})[.)]\s*(.+?)\s*$/;
+      var sections = [], current = null, intro = [];
+      lines.forEach(function (line) {
+        var match = line.match(headingPattern);
+        var number = match ? Number(match[1]) : 0;
+        if (match && number >= 1 && number <= 11) {
+          current = { number: number, title: match[2].replace(/^\*\*|\*\*$/g, "").trim(), body: [] };
+          sections.push(current);
+        } else if (current) {
+          current.body.push(line);
+        } else {
+          intro.push(line);
+        }
+      });
+
+      var introText = intro.join("\n").trim();
+      if (introText) {
+        var note = document.createElement("div");
+        note.className = "rx-report-intro";
+        addInline(note, introText);
+        report.appendChild(note);
+      }
+
+      if (!sections.length) {
+        var fallback = document.createElement("article");
+        fallback.className = "rx-report-card";
+        var fallbackTitle = document.createElement("h3");
+        fallbackTitle.className = "rx-report-heading";
+        fallbackTitle.textContent = "AI clinical analysis";
+        fallback.appendChild(fallbackTitle);
+        var fallbackBody = document.createElement("div");
+        fallbackBody.className = "rx-report-content";
+        renderBody(raw, fallbackBody);
+        fallback.appendChild(fallbackBody);
+        report.appendChild(fallback);
+        return;
+      }
+
+      var grid = document.createElement("div");
+      grid.className = "rx-report-grid";
+      sections.sort(function (a,b) { return a.number - b.number; });
+      sections.forEach(function (section) {
+        var card = document.createElement("article");
+        card.className = "rx-report-card";
+        card.setAttribute("data-section", String(section.number));
+        var title = document.createElement("h3");
+        title.className = "rx-report-heading";
+        var number = document.createElement("span");
+        number.className = "rx-report-number";
+        number.textContent = String(section.number).padStart(2, "0");
+        title.appendChild(number);
+        var titleText = document.createElement("span");
+        titleText.textContent = section.title;
+        title.appendChild(titleText);
+        card.appendChild(title);
+        var body = document.createElement("div");
+        body.className = "rx-report-content";
+        renderBody(section.body.join("\n"), body);
+        if (!body.childNodes.length) {
+          var none = document.createElement("p");
+          none.className = "rx-report-empty";
+          none.textContent = "No additional details were returned for this section.";
+          body.appendChild(none);
+        }
+        card.appendChild(body);
+        grid.appendChild(card);
+      });
+      report.appendChild(grid);
+    }
+
+    var descriptor = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value");
+    Object.defineProperty(source, "value", {
+      configurable: true,
+      get: function () { return descriptor.get.call(this); },
+      set: function (value) {
+        descriptor.set.call(this, value);
+        render(value);
+      }
+    });
+    render(source.value);
+  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", initRxStructuredReport);
+  else initRxStructuredReport();
+})();
+</script>
+"""
+    html = html.replace("</body>", structured_report_ui + "</body>")
+    return Response(html, mimetype="text/html")
+
 
 
 @app.get("/health")
