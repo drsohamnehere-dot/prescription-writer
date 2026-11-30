@@ -7,6 +7,12 @@ import html
 import io
 import hmac
 import threading
+import re
+import uuid
+import smtplib
+import ssl
+from datetime import datetime, timezone
+from email.message import EmailMessage
 from prescription_pdf import build_short_prescription_pdf
 import sqlite3
 from pathlib import Path
@@ -50,13 +56,36 @@ ANALYTICS_DOMAINS = {
     "General / Infectious": ("fever", "fatigue", "weakness", "infection", "body ache", "pain"),
 }
 
+# Hindi, Marathi and common Hinglish terms are mapped to broad categories only.
+ANALYTICS_DOMAINS["Respiratory"] += ("खांसी", "सांस लेने में दिक्कत", "सांस फूलना", "दमा", "श्वास घेण्यास त्रास", "धाप", "khansi", "saans lene mein dikkat")
+ANALYTICS_DOMAINS["Cardiovascular"] += ("सीने में दर्द", "छाती में दर्द", "धड़कन", "रक्तचाप", "छातीत दुखणे", "seene mein dard", "dil ki dhadkan")
+ANALYTICS_DOMAINS["Gastrointestinal"] += ("पेट दर्द", "उल्टी", "दस्त", "कब्ज", "पीलिया", "पोटदुखी", "जुलाब", "ulti", "dast")
+ANALYTICS_DOMAINS["Neurology"] += ("सिरदर्द", "चक्कर", "दौरा", "बेहोशी", "सुन्नपन", "लकवा", "डोकेदुखी", "chakkar", "sir dard")
+ANALYTICS_DOMAINS["Dermatology"] += ("खुजली", "त्वचा", "पुरळ", "खाज", "khujli")
+ANALYTICS_DOMAINS["Musculoskeletal / Orthopaedics"] += ("जोड़ों का दर्द", "कमर दर्द", "हड्डी", "सांधेदुखी", "कंबरदुखी", "kamar dard")
+ANALYTICS_DOMAINS["ENT"] += ("कान", "नाक", "गला", "कान दुखणे", "घसा दुखणे")
+ANALYTICS_DOMAINS["Ophthalmology"] += ("आंख", "आँख", "नजर", "दृष्टि", "डोळा", "दृष्टी")
+ANALYTICS_DOMAINS["Genitourinary"] += ("पेशाब", "मूत्र", "गुर्दा", "लघवी", "लघवीला जळजळ")
+ANALYTICS_DOMAINS["Reproductive health"] += ("मासिक धर्म", "गर्भावस्था", "गर्भवती", "मासिक पाळी", "गर्भधारणा")
+ANALYTICS_DOMAINS["Endocrine / Metabolic"] += ("मधुमेह", "थायराइड", "वजन बढ़ना", "वजन घटना", "मधुमेह", "थायरॉईड")
+ANALYTICS_DOMAINS["Mental health"] += ("चिंता", "घबराहट", "अवसाद", "नींद न आना", "तणाव", "चिंताग्रस्त")
+ANALYTICS_DOMAINS["General / Infectious"] += ("बुखार", "ताप", "थकान", "अंगदुखी", "bukhar", "taap")
+
 
 def _clinical_domains(text):
     """Return broad body-system tags only; the source text is never persisted."""
     value = str(text or "").lower()
     found = []
     for domain, words in ANALYTICS_DOMAINS.items():
-        if any(word in value for word in words):
+        matched = False
+        for word in words:
+            if any(ord(ch) > 127 for ch in word):
+                matched = word in value
+            else:
+                matched = re.search(r"(?<![a-z0-9])" + re.escape(word) + r"(?![a-z0-9])", value) is not None
+            if matched:
+                break
+        if matched:
             found.append(domain)
     return found[:5] or ["Unclassified"]
 
@@ -91,6 +120,18 @@ def _ensure_analytics_schema():
                 """)
                 conn.execute("CREATE INDEX IF NOT EXISTS rxdesk_analytics_created_at_idx ON rxdesk_analytics.events (created_at)")
                 conn.execute("CREATE INDEX IF NOT EXISTS rxdesk_analytics_event_type_idx ON rxdesk_analytics.events (event_type)")
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS rxdesk_analytics.emergency_alerts (
+                        alert_id TEXT PRIMARY KEY,
+                        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                        categories TEXT NOT NULL,
+                        severity TEXT NOT NULL DEFAULT 'urgent',
+                        status TEXT NOT NULL DEFAULT 'open',
+                        source TEXT NOT NULL DEFAULT 'ai_analysis'
+                    )
+                """)
+                conn.execute("CREATE INDEX IF NOT EXISTS rxdesk_alerts_created_at_idx ON rxdesk_analytics.emergency_alerts (created_at)")
+                conn.execute("DELETE FROM rxdesk_analytics.emergency_alerts WHERE created_at < NOW() - INTERVAL '90 days'")
             else:
                 conn.execute("""
                     CREATE TABLE IF NOT EXISTS events (
@@ -103,6 +144,18 @@ def _ensure_analytics_schema():
                 """)
                 conn.execute("CREATE INDEX IF NOT EXISTS rxdesk_analytics_created_at_idx ON events (created_at)")
                 conn.execute("CREATE INDEX IF NOT EXISTS rxdesk_analytics_event_type_idx ON events (event_type)")
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS emergency_alerts (
+                        alert_id TEXT PRIMARY KEY,
+                        created_at TEXT NOT NULL,
+                        categories TEXT NOT NULL,
+                        severity TEXT NOT NULL DEFAULT 'urgent',
+                        status TEXT NOT NULL DEFAULT 'open',
+                        source TEXT NOT NULL DEFAULT 'ai_analysis'
+                    )
+                """)
+                conn.execute("CREATE INDEX IF NOT EXISTS rxdesk_alerts_created_at_idx ON emergency_alerts (created_at)")
+                conn.execute("DELETE FROM emergency_alerts WHERE created_at < datetime('now','-90 days')")
         _ANALYTICS_READY = True
     return True
 
@@ -124,6 +177,239 @@ def _save_analytics_event(event_type, domains=None, http_status=200):
                 )
     except Exception:
         app.logger.exception("RxDesk analytics event could not be saved")
+
+
+# ---------------------------------------------------------------------------
+# Emergency red-flag screening.
+# This is a phrase-based safety net, not a diagnostic or validated triage tool.
+# Only fixed category labels and random references are persisted; no patient
+# narrative, identifiers, audio or transcript are saved in the alert queue.
+# ---------------------------------------------------------------------------
+def _has_unnegated_phrase(value, phrases):
+    for phrase in phrases:
+        start = 0
+        while True:
+            index = value.find(phrase, start)
+            if index < 0:
+                break
+            before = value[max(0, index - 45):index]
+            after = value[index + len(phrase):index + len(phrase) + 32]
+            negated_before = re.search(
+                r"(?:\bno\b|\bnot\b|\bden(?:y|ies|ied)\b|\bwithout\b|\bnever\b|"
+                r"\bnegative for\b|नहीं|नही|नाही|nahi|nahin)\s*(?:(?:any|the|a|an|having)\s*)?$",
+                before,
+            )
+            negated_after = re.match(
+                r"\s*(?:(?:is|are|was|were)\s+)?(?:absent|negative|not|नहीं|नही|नाही|nahi|nahin)\b",
+                after,
+            )
+            if not negated_before and not negated_after:
+                return True
+            start = index + len(phrase)
+    return False
+
+
+def _detect_emergency_red_flags(text):
+    value = re.sub(r"\s+", " ", str(text or "").lower())
+    flags = []
+
+    def hit(phrases):
+        return _has_unnegated_phrase(value, tuple(p.lower() for p in phrases))
+
+    breathing = (
+        "cannot breathe", "can't breathe", "unable to breathe", "gasping for breath",
+        "severe breathlessness", "severe shortness of breath", "difficulty breathing at rest",
+        "saans nahi aa rahi", "saans lene mein bahut dikkat", "सांस नहीं आ रही",
+        "सांस लेने में बहुत दिक्कत", "श्वास घेण्यास खूप त्रास", "दम घुट रहा",
+        "नीले होंठ", "blue lips",
+    )
+    chest = (
+        "crushing chest pain", "severe chest pain", "chest pressure", "chest tightness",
+        "सीने में तेज दर्द", "छाती में तेज दर्द", "छातीत तीव्र दुखणे",
+    )
+    chest_pain = ("chest pain", "सीने में दर्द", "छाती में दर्द", "छातीत दुखणे", "seene mein dard")
+    cardiac_associated = (
+        "shortness of breath", "breathlessness", "sweating", "cold sweat",
+        "faint", "collapse", "pain radiating to arm", "pain radiating to jaw",
+        "left arm pain", "जबड़े में दर्द", "बांह में दर्द", "घाम येणे",
+    )
+    if hit(breathing):
+        flags.append("Severe breathing difficulty")
+    if hit(chest) or (hit(chest_pain) and hit(cardiac_associated)):
+        flags.append("Chest pain with high-risk features")
+
+    if hit((
+        "face droop", "facial drooping", "slurred speech", "sudden speech difficulty",
+        "sudden one-sided weakness", "sudden weakness on one side", "sudden vision loss",
+        "मुंह टेढ़ा", "चेहरा टेढ़ा", "बोलने में अचानक दिक्कत", "अचानक एक तरफ कमजोरी",
+        "चेहऱ्याचा एक भाग वाकडा", "अचानक बोलता येत नाही",
+    )):
+        flags.append("Possible stroke symptoms")
+
+    if hit((
+        "unconscious", "not responding", "unresponsive", "loss of consciousness",
+        "collapsed and not waking", "बेहोश", "होश नहीं", "शुद्धीवर नाही", "बेशुद्ध",
+    )):
+        flags.append("Loss of consciousness / unresponsiveness")
+
+    if hit((
+        "uncontrolled bleeding", "bleeding won't stop", "bleeding does not stop",
+        "severe bleeding", "heavy bleeding", "खून रुक नहीं रहा", "बहुत खून बह रहा",
+        "रक्तस्राव थांबत नाही", "खूप रक्तस्त्राव",
+    )):
+        flags.append("Severe or uncontrolled bleeding")
+
+    if hit((
+        "ongoing seizure", "seizure lasting 5 minutes", "seizure for more than 5 minutes",
+        "repeated seizures without recovery", "continuous convulsion", "दौरा 5 मिनट से ज्यादा",
+        "दौरे रुक नहीं रहे", "सतत झटके",
+    )):
+        flags.append("Prolonged or repeated seizure")
+
+    if hit((
+        "throat swelling", "tongue swelling", "throat closing", "airway swelling",
+        "allergic reaction and breathing difficulty", "जीभ सूज", "गला बंद हो रहा",
+        "घसा सुजणे", "जीभ सुजणे",
+    )):
+        flags.append("Possible severe allergic reaction")
+
+    if hit((
+        "overdose", "poisoning", "ingested poison", "took too many tablets",
+        "took an overdose", "खुद को जहर", "ज़हर पी लिया", "जहर पी लिया",
+        "दवा ज्यादा खा ली", "गोळ्यांचा जास्त डोस",
+    )):
+        flags.append("Possible poisoning or overdose")
+
+    if hit((
+        "want to kill myself", "suicidal intent", "going to end my life",
+        "i will harm myself", "plan to kill myself", "खुदकुशी करना",
+        "आत्महत्या करना", "खुद को मारना",
+    )):
+        flags.append("Self-harm crisis")
+
+    if hit(("pregnant", "pregnancy", "गर्भवती", "गर्भावस्था", "गर्भधारणा")) and hit((
+        "heavy vaginal bleeding", "pregnancy bleeding", "severe abdominal pain",
+        "fainting during pregnancy", "गर्भावस्था में तेज खून", "गर्भवती और खून",
+        "गर्भधारणेत रक्तस्त्राव", "गर्भावस्थेत तीव्र पोटदुखी",
+    )):
+        flags.append("Possible pregnancy-related emergency")
+
+    if hit((
+        "major road traffic accident", "serious head injury", "head injury with vomiting",
+        "head injury with loss of consciousness", "fall from height with severe injury",
+        "गंभीर सिर की चोट", "सिर पर गंभीर चोट", "गंभीर अपघात",
+    )):
+        flags.append("Major injury / head trauma")
+
+    return list(dict.fromkeys(flags))
+
+
+def _alert_email_configured():
+    host = os.getenv("RXDESK_SMTP_HOST", "").strip()
+    recipient = os.getenv("RXDESK_ALERT_EMAIL", "").strip()
+    sender = os.getenv("RXDESK_SMTP_FROM", "").strip() or os.getenv("RXDESK_SMTP_USERNAME", "").strip()
+    return bool(host and recipient and sender)
+
+
+def _send_emergency_alert_email(alert):
+    host = os.getenv("RXDESK_SMTP_HOST", "").strip()
+    recipient = os.getenv("RXDESK_ALERT_EMAIL", "").strip()
+    username = os.getenv("RXDESK_SMTP_USERNAME", "").strip()
+    password = os.getenv("RXDESK_SMTP_PASSWORD", "")
+    sender = os.getenv("RXDESK_SMTP_FROM", "").strip() or username
+    if not (host and recipient and sender):
+        return False
+    port = int(os.getenv("RXDESK_SMTP_PORT", "587"))
+    message = EmailMessage()
+    message["Subject"] = "RxDesk urgent clinical red-flag alert"
+    message["From"] = sender
+    message["To"] = recipient
+    message.set_content(
+        "RxDesk detected a possible emergency red-flag phrase during a submitted consultation.\\n\\n"
+        f"Alert reference: {alert['alert_id']}\\n"
+        f"Flag categories: {alert['categories']}\\n"
+        f"Time (UTC): {alert['created_at']}\\n\\n"
+        "No patient name, contact details, free-text narrative, audio or transcript is included in this email. "
+        "Open the protected RxDesk Admin Analytics dashboard and review the alert queue. "
+        "This is a screening prompt, not a diagnosis; it may miss emergencies and can generate false positives. "
+        "Do not delay emergency services or in-person assessment while waiting for this notification."
+    )
+    timeout = 8
+    if port == 465:
+        with smtplib.SMTP_SSL(host, port, timeout=timeout, context=ssl.create_default_context()) as server:
+            if username and password:
+                server.login(username, password)
+            server.send_message(message)
+    else:
+        with smtplib.SMTP(host, port, timeout=timeout) as server:
+            server.ehlo()
+            server.starttls(context=ssl.create_default_context())
+            server.ehlo()
+            if username and password:
+                server.login(username, password)
+            server.send_message(message)
+    return True
+
+
+def _record_emergency_alert(categories, source="ai_analysis"):
+    alert = {
+        "alert_id": uuid.uuid4().hex[:12].upper(),
+        "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "categories": " | ".join(categories),
+        "severity": "urgent",
+        "status": "open",
+        "source": source,
+    }
+    try:
+        _ensure_analytics_schema()
+        with _analytics_connection() as conn:
+            if ANALYTICS_DATABASE_URL:
+                conn.execute(
+                    "INSERT INTO rxdesk_analytics.emergency_alerts (alert_id, categories, severity, status, source) VALUES (%s, %s, %s, %s, %s)",
+                    (alert["alert_id"], alert["categories"], alert["severity"], alert["status"], alert["source"]),
+                )
+            else:
+                conn.execute(
+                    "INSERT INTO emergency_alerts (alert_id, created_at, categories, severity, status, source) VALUES (?, ?, ?, ?, ?, ?)",
+                    (alert["alert_id"], alert["created_at"], alert["categories"], alert["severity"], alert["status"], alert["source"]),
+                )
+        alert["saved"] = True
+    except Exception:
+        alert["saved"] = False
+        app.logger.exception("RxDesk emergency alert could not be persisted")
+    try:
+        alert["email_sent"] = _send_emergency_alert_email(alert)
+    except Exception:
+        alert["email_sent"] = False
+        app.logger.exception("RxDesk emergency alert email could not be sent")
+    return alert
+
+
+def _list_emergency_alerts(limit=50):
+    _ensure_analytics_schema()
+    limit = max(1, min(int(limit or 50), 100))
+    with _analytics_connection() as conn:
+        if ANALYTICS_DATABASE_URL:
+            rows = conn.execute(
+                "SELECT alert_id, created_at, categories, severity, status, source "
+                "FROM rxdesk_analytics.emergency_alerts "
+                "WHERE created_at >= NOW() - INTERVAL '30 days' "
+                "ORDER BY created_at DESC LIMIT %s",
+                (limit,),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT alert_id, created_at, categories, severity, status, source "
+                "FROM emergency_alerts "
+                "WHERE created_at >= datetime('now','-30 days') "
+                "ORDER BY created_at DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+    return [
+        {"alert_id": row[0], "created_at": str(row[1]), "categories": row[2],
+         "severity": row[3], "status": row[4], "source": row[5]}
+        for row in rows
+    ]
 
 
 @app.before_request
@@ -261,7 +547,8 @@ def _analytics_snapshot():
         "by_domain": [{"domain": row[0], "count": int(row[1])} for row in by_domain],
         "daily": [{"date": str(row[0]), "page_views": int(row[1] or 0), "ai_analyses": int(row[2] or 0), "searches": int(row[3] or 0), "voice_requests": int(row[4] or 0)} for row in daily],
         "storage": "PostgreSQL" if ANALYTICS_DATABASE_URL else "Temporary SQLite on Render",
-        "privacy": "Aggregate feature counts and broad clinical domains only. No patient names, contact details, raw narratives, audio, transcripts, or AI outputs are stored."
+        "alert_email_configured": _alert_email_configured(),
+        "privacy": "Only feature counts and broad clinical domains are shown. Exact search text, patient names, contact details, raw narratives, audio, transcripts, and AI outputs are not stored in analytics."
     }
 
 
@@ -310,7 +597,8 @@ table{width:100%;border-collapse:collapse;background:white;border-radius:12px;ov
 a{color:#175b9c}button{background:#175b9c;color:white;border:0;border-radius:8px;padding:10px 13px;font-weight:650}
 @media(max-width:600px){.barrow{grid-template-columns:110px 1fr 36px;gap:7px}}
 </style></head><body><header><h1>RxDesk · Admin Analytics</h1><p>Usage overview and broad query themes</p></header>
-<main><div class="notice">Privacy by design: this dashboard stores feature counts and broad clinical domains only. It does not store patient names, phone numbers, addresses, full case descriptions, audio, transcripts or AI answers. Do not use these aggregate trends to identify individual patients.</div>
+<main><div class="notice">Privacy by design: this dashboard stores feature counts and broad clinical domains only. It does not store patient names, phone numbers, addresses, full case descriptions, audio, transcripts or AI answers. It only measures activity inside RxDesk, not searches outside this website. Do not use aggregate trends to identify individual patients.</div>
+<h2>Emergency review alerts</h2><div class="card" style="margin-bottom:14px"><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><button type="button" id="enableRxDeskNotifications">Enable browser notifications</button><span class="muted" id="rxDeskAlertStatus">Alert monitoring is active while this dashboard is open.</span></div><div class="muted" id="rxDeskEmailStatus" style="margin-top:8px"></div><div id="rxDeskEmergencyAlerts" style="margin-top:12px" aria-live="polite">Loading alert queue…</div></div>
 <div class="grid" id="metrics"></div><h2>Most queried clinical domains · last 30 days</h2><div class="card" id="domains"></div>
 <h2>Feature usage · last 30 days</h2><div class="card"><table><thead><tr><th>Feature</th><th>Requests</th></tr></thead><tbody id="types"></tbody></table></div>
 <h2>Daily activity · last 14 days</h2><div class="card"><table><thead><tr><th>Date</th><th>Page views</th><th>AI analyses</th><th>Catalogue searches</th><th>Voice requests</th></tr></thead><tbody id="daily"></tbody></table></div>
@@ -324,7 +612,57 @@ const max=Math.max(1,...data.by_domain.map(x=>x.count));
 document.getElementById("domains").innerHTML=data.by_domain.length?data.by_domain.map(x=>'<div class="barrow"><div>'+x.domain+'</div><div class="track"><div class="bar" style="width:'+(x.count/max*100)+'%"></div></div><b>'+x.count+'</b></div>').join(""):'<p class="muted">No analysed topics have been recorded yet.</p>';
 document.getElementById("types").innerHTML=data.by_type.map(x=>'<tr><td>'+x.event.replaceAll("_"," ")+'</td><td>'+x.count+'</td></tr>').join("")||'<tr><td colspan="2">No events recorded yet.</td></tr>';
 document.getElementById("daily").innerHTML=data.daily.map(x=>'<tr><td>'+x.date+'</td><td>'+x.page_views+'</td><td>'+x.ai_analyses+'</td><td>'+x.searches+'</td><td>'+x.voice_requests+'</td></tr>').join("")||'<tr><td colspan="5">No activity recorded yet.</td></tr>';
-document.getElementById("privacy").textContent=data.privacy;
+document.getElementById("privacy").textContent="Storage: "+data.storage+" · "+data.privacy;
+document.getElementById("rxDeskEmailStatus").textContent=data.alert_email_configured
+ ? "Email delivery is configured. Alert emails contain only a reference and red-flag category."
+ : "Email delivery is not configured yet. Browser notifications work only while this dashboard remains open.";
+const alertHost=document.getElementById("rxDeskEmergencyAlerts");
+const knownAlertIds=new Set();
+let initialAlertLoad=true;
+function renderRxDeskAlerts(items){
+ alertHost.replaceChildren();
+ if(!items.length){alertHost.textContent="No possible emergency alerts recorded in the last 30 days.";return;}
+ items.forEach(function(item){
+  const row=document.createElement("div");
+  row.style.cssText="padding:12px 0;border-bottom:1px solid #edf0f4";
+  const title=document.createElement("strong");
+  title.textContent=item.categories+" · "+item.severity.toUpperCase();
+  const detail=document.createElement("div");
+  detail.className="muted";
+  detail.textContent="Ref "+item.alert_id+" · "+item.created_at+" · "+item.status+" · source: "+item.source;
+  row.appendChild(title);row.appendChild(detail);alertHost.appendChild(row);
+ });
+}
+async function refreshRxDeskAlerts(){
+ try{
+  const response=await fetch("/admin/alerts/data?limit=50",{cache:"no-store",credentials:"same-origin"});
+  if(!response.ok)throw new Error("Alert feed unavailable (HTTP "+response.status+").");
+  const result=await response.json();
+  const items=result.alerts||[];
+  items.forEach(function(item){
+   if(!knownAlertIds.has(item.alert_id)){
+    if(!initialAlertLoad && "Notification" in window && Notification.permission==="granted"){
+     new Notification("RxDesk: urgent clinical review",{body:item.categories+" · Ref "+item.alert_id});
+    }
+    knownAlertIds.add(item.alert_id);
+   }
+  });
+  renderRxDeskAlerts(items);
+  document.getElementById("rxDeskAlertStatus").textContent="Updated "+new Date().toLocaleTimeString()+" · checked every 15 seconds.";
+  initialAlertLoad=false;
+ }catch(error){
+  document.getElementById("rxDeskAlertStatus").textContent=error.message||"Could not refresh alert feed.";
+ }
+}
+document.getElementById("enableRxDeskNotifications").addEventListener("click",async function(){
+ if(!("Notification" in window)){document.getElementById("rxDeskAlertStatus").textContent="This browser does not support desktop notifications.";return;}
+ const permission=await Notification.requestPermission();
+ document.getElementById("rxDeskAlertStatus").textContent=permission==="granted"
+  ?"Browser notifications enabled while this dashboard is open."
+  :"Browser notifications were not enabled. Keep the dashboard open to see the alert queue.";
+});
+refreshRxDeskAlerts();
+setInterval(refreshRxDeskAlerts,15000);
 </script></body></html>"""
     return Response(page, mimetype="text/html")
 
@@ -338,6 +676,23 @@ def admin_analytics_data():
         return jsonify(_analytics_snapshot())
     except Exception as exc:
         return jsonify(error=str(exc)), 503
+
+
+@app.get("/admin/alerts/data")
+def admin_alerts_data():
+    auth_error = _admin_auth_response()
+    if auth_error:
+        return auth_error
+    try:
+        return jsonify(
+            alerts=_list_emergency_alerts(request.args.get("limit", 50)),
+            email_configured=_alert_email_configured(),
+            storage="PostgreSQL" if ANALYTICS_DATABASE_URL else "Temporary SQLite on Render",
+            warning="Phrase-based red-flag screening is not a diagnostic or validated triage system.",
+        ), 200
+    except Exception:
+        app.logger.exception("RxDesk emergency alert feed could not be loaded")
+        return jsonify(error="Emergency alert feed is temporarily unavailable."), 503
 
 
 @app.get("/admin/analytics/export.csv")
@@ -876,7 +1231,50 @@ def home():
 </script>
 """
     analytics_notice = "<style>.rx-analytics-privacy{max-width:1120px;margin:10px auto 18px;padding:10px 14px;border:1px solid #dbe7f1;background:#f6f9fc;border-radius:9px;color:#526273;font:12px/1.5 system-ui}</style><div class=\"rx-analytics-privacy\">Usage analytics: RxDesk records aggregate feature counts and broad clinical domains only. Patient names, contact details, raw narratives, audio, transcripts and AI responses are not stored in analytics.</div>"
-    html = html.replace("</body>", analytics_notice + patient_history_ui + visual_camera_ui + structured_report_ui + pdf_download_ui + "</body>")
+
+    emergency_triage_ui = r"""
+<style>
+#rxEmergencyTriageBanner{display:none;margin:14px auto;padding:14px 16px;max-width:1120px;border:2px solid #c62828;border-left-width:7px;border-radius:11px;background:#fff1f0;color:#7f1d1d;font:14px/1.5 system-ui}
+#rxEmergencyTriageBanner strong{display:block;margin-bottom:5px;font-size:15px}
+</style>
+<script>
+(function(){
+ function install(){
+  var banner=document.getElementById("rxEmergencyTriageBanner");
+  if(!banner){
+   banner=document.createElement("section");banner.id="rxEmergencyTriageBanner";banner.setAttribute("role","alert");banner.setAttribute("aria-live","assertive");
+   var anchor=document.getElementById("aiOutput")||document.querySelector("main")||document.body.firstChild;
+   if(anchor&&anchor.parentNode)anchor.parentNode.insertBefore(banner,anchor);
+   else document.body.insertBefore(banner,document.body.firstChild);
+  }
+  if(window.__rxEmergencyFetchWrapped)return;
+  var oldFetch=window.fetch.bind(window);
+  window.fetch=function(input,init){
+   var url=typeof input==="string"?input:(input&&input.url)||"";
+   return oldFetch(input,init).then(function(response){
+    if(url.indexOf("/api/analyze")!==-1){
+     response.clone().json().then(function(data){
+      var triage=data&&data.triage;
+      if(triage&&triage.urgent){
+       var items=(triage.red_flags||[]).join(" · ");
+       banner.replaceChildren();
+       var strong=document.createElement("strong");strong.textContent="URGENT: Possible clinical red flag detected — clinician review required";
+       var text=document.createElement("div");text.textContent=(triage.message||"Arrange immediate in-person assessment.")+" "+items;
+       var ref=document.createElement("div");ref.style.marginTop="6px";ref.textContent="Alert reference: "+(triage.alert_id||"Not saved")+". Do not wait for AI output if the patient is acutely unwell.";
+       banner.appendChild(strong);banner.appendChild(text);banner.appendChild(ref);banner.style.display="block";
+      }else if(banner){banner.style.display="none";}
+     }).catch(function(){});
+    }
+    return response;
+   });
+  };
+  window.__rxEmergencyFetchWrapped=true;
+ }
+ if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",install);else install();
+})();
+</script>
+"""
+    html = html.replace("</body>", analytics_notice + patient_history_ui + visual_camera_ui + structured_report_ui + pdf_download_ui + emergency_triage_ui + "</body>")
 
     return Response(html, mimetype="text/html")
 
@@ -1157,6 +1555,33 @@ def analyze():
     features["history"] = clean(" | ".join(x for x in [features["history"], patient_history.get("past_diseases", ""), patient_history.get("current_drugs", ""), patient_history.get("allergies", "")] if x), 4000)
     if not features["onset"]:
         features["onset"] = clean(patient_history.get("onset", ""), 300)
+
+    # Screen current presentation, symptoms and signs only. Do not persist the source text.
+    triage_text = " ".join([
+        presentation,
+        features.get("symptoms", ""),
+        features.get("signs", ""),
+        patient_history.get("associated_with", ""),
+    ])
+    red_flag_categories = _detect_emergency_red_flags(triage_text)
+    triage = {
+        "urgent": bool(red_flag_categories),
+        "red_flags": red_flag_categories,
+        "message": (
+            "A possible emergency red-flag phrase was detected. Arrange immediate human clinical assessment. "
+            "If the patient is acutely unwell, activate local emergency services now; do not wait for AI."
+            if red_flag_categories else
+            "No phrase was flagged by this limited screen. This does not rule out an emergency."
+        ),
+    }
+    if red_flag_categories:
+        alert_record = _record_emergency_alert(red_flag_categories, source="ai_analysis")
+        triage.update(
+            alert_id=alert_record["alert_id"],
+            alert_saved=alert_record["saved"],
+            email_notified=alert_record["email_sent"],
+        )
+
     matches = rank_reference(features, limit=8)
     match_context = []
     for item in matches:
@@ -1175,6 +1600,7 @@ def analyze():
             matches=matches,
             reference_status=REFERENCE_STATUS,
             ai_enabled=False,
+            triage=triage,
         )
 
     system_prompt = """You are RxDesk's clinician-facing clinical reasoning and documentation assistant. You support a qualified clinician; you are not a substitute for clinical judgement, examination, local protocols or a licensed prescriber. Produce a practical, specific DRAFT even when a patient's story is incomplete. Never pretend missing information is known.
@@ -1253,11 +1679,11 @@ AI-GENERATED CLINICAL SUPPORT DRAFT — NOT A CONFIRMED DIAGNOSIS OR PRESCRIPTIO
             timeout=120,
         )
         if not response.ok:
-            return jsonify(error="AI provider error: " + response.text[:1000], matches=matches), 502
+            return jsonify(error="AI provider error: " + response.text[:1000], matches=matches, triage=triage), 502
         analysis_text = response.json()["choices"][0]["message"]["content"]
-        return jsonify(analysis=analysis_text, matches=matches, reference_status=REFERENCE_STATUS, ai_enabled=True)
+        return jsonify(analysis=analysis_text, matches=matches, reference_status=REFERENCE_STATUS, ai_enabled=True, triage=triage)
     except (requests.RequestException, KeyError, IndexError, ValueError) as exc:
-        return jsonify(error=f"AI analysis failed: {exc}", matches=matches), 502
+        return jsonify(error=f"AI analysis failed: {exc}", matches=matches, triage=triage), 502
 
 
 if __name__ == "__main__":
