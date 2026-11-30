@@ -21,7 +21,8 @@
 <label class="wide">Transcript / patient’s own words<textarea id="transcript" rows="5" placeholder="Press Start recording or type the patient's presentation here…"></textarea></label></div>
 <p class="hint">This version records audio and uploads it to the configured transcription service when you press Stop & transcribe. It does not depend on Safari Web Speech recognition. The recording is processed for transcription and is not saved by this app. Verify every word, especially negations, drug names, allergies and numbers.</p>
 </section>
-<section class="panel"><h2>AI clinical documentation assistant</h2><p class="hint">Creates a clinician-reviewable summary from the transcript. It does not diagnose or prescribe medicines.</p><div class="actions noprint"><button class="btn" id="analyze">✨ Analyse presentation</button><span class="status" id="aiStatus"></span></div><label class="wide">AI analysis draft<textarea id="aiOutput" rows="10" placeholder="AI-generated clinical documentation draft will appear here…" readonly></textarea></label><div class="actions noprint"><button class="btn alt" id="useHpi">Copy HPI draft into HPI field</button></div><div class="alert">Clinician must verify the transcript, history, examination, red flags and all generated text. AI cannot replace examination or clinical judgement.</div></section>
+<section class="panel"><h2>Clinical reference library</h2><p class="hint">Upload the Common Clinical Diagnoses Excel workbook. RxDesk will search its diagnosis, symptom, investigation and treatment columns and show the source row for each match.</p><div class="actions noprint"><input id="referenceFile" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" style="max-width:360px"><button class="btn" id="uploadReference">Load clinical workbook</button><span class="status" id="referenceStatus">No workbook loaded</span></div><p class="hint" id="referenceCount">The workbook is held in the current server instance's memory. Re-upload after a restart or redeploy.</p></section>
+<section class="panel"><h2>AI clinical documentation assistant</h2><p class="hint">Creates a clinician-reviewable summary from the transcript. It does not diagnose or prescribe medicines.</p><div class="actions noprint"><button class="btn" id="analyze">✨ Analyse presentation</button><span class="status" id="aiStatus"></span></div><label class="wide">AI analysis draft<textarea id="aiOutput" rows="10" placeholder="AI-generated clinical documentation draft will appear here…" readonly></textarea></label><div class="wide" id="referenceMatches" aria-live="polite"></div><div class="actions noprint"><button class="btn alt" id="useHpi">Copy HPI draft into HPI field</button></div><div class="alert">Clinician must verify the transcript, history, examination, red flags and all generated text. AI cannot replace examination or clinical judgement.</div></section>
 <section class="panel">
 <h2>Clinician assessment</h2><div class="grid">
 <label class="wide">History of present illness<textarea id="hpi"></textarea></label><label class="wide">Relevant past history / allergies<textarea id="history"></textarea></label><label>BP<input id="bp" placeholder="e.g. 120/80 mmHg"></label><label>Pulse<input id="pulse" placeholder="bpm"></label><label>Temperature<input id="temp" placeholder="°C"></label><label>SpO₂<input id="spo2" placeholder="%"></label><label class="wide">Examination findings<textarea id="exam"></textarea></label><label class="wide">Working diagnosis (doctor-entered)<textarea id="diagnosis"></textarea></label><label class="wide">Investigations / plan<textarea id="investigations"></textarea></label>
@@ -54,4 +55,50 @@ $('review').onclick=()=>{const t=$('transcript').value.toLowerCase();const promp
 function addMed(){const d=document.createElement('div');d.className='medrow';d.innerHTML='<label>Medicine<input placeholder="Name"></label><label>Strength<input placeholder="e.g. 500 mg"></label><label>Dose<input placeholder="e.g. 1 tablet"></label><label>Route / frequency<input placeholder="e.g. oral, BD"></label><label>Duration<input placeholder="e.g. 5 days"></label>';$('meds').appendChild(d)}
 $('addmed').onclick=addMed;addMed();
 $('reset').onclick=()=>{if(confirm('Clear all entered fields?')){document.querySelectorAll('input,textarea').forEach(x=>x.value='');$('sex').value='';$('reviewout').innerHTML='';$('meds').innerHTML='';addMed();if(recording)mediaRecorder.stop()}};
+</script><script>
+(function(){
+ const $=id=>document.getElementById(id);
+ const status=$('referenceStatus'), count=$('referenceCount');
+ async function refreshStatus(){
+  try{const r=await fetch('/api/reference/status');const d=await r.json();status.textContent=d.loaded?'Workbook loaded ✓':'No workbook loaded';count.textContent=d.loaded?(d.count+' diagnosis entries loaded from '+d.filename+'. '+d.message):d.message;}
+  catch(e){status.textContent='Could not check reference status';}
+ }
+ $('uploadReference').onclick=async()=>{
+  const file=$('referenceFile').files[0];
+  if(!file){status.textContent='Choose the .xlsx workbook first.';return;}
+  const fd=new FormData();fd.append('reference_file',file);
+  $('uploadReference').disabled=true;status.textContent='Reading workbook…';
+  try{const r=await fetch('/api/reference/upload',{method:'POST',body:fd});const d=await r.json();if(!r.ok)throw new Error(d.error||'Workbook upload failed');status.textContent='Workbook loaded ✓';count.textContent=d.count+' diagnosis entries loaded from '+d.filename+'. '+d.message;}
+  catch(e){status.textContent=e.message;}
+  finally{$('uploadReference').disabled=false;}
+ };
+ function renderReferenceMatches(matches){
+  const box=$('referenceMatches');box.innerHTML='';
+  const heading=document.createElement('h3');heading.textContent='Matching workbook entries';heading.style.margin='14px 0 8px';box.appendChild(heading);
+  if(!matches||!matches.length){const p=document.createElement('p');p.className='hint';p.textContent='No close workbook matches found. Do not interpret this as excluding a diagnosis.';box.appendChild(p);return;}
+  for(const m of matches){
+   const card=document.createElement('div');card.className='alert';card.style.margin='8px 0';
+   const title=document.createElement('strong');title.textContent=m.diagnosis+' · Workbook row '+m.source_row;card.appendChild(title);
+   const meta=document.createElement('p');meta.className='hint';meta.textContent=[m.region,m.area,m.matched_terms&&m.matched_terms.length?'Matched: '+m.matched_terms.join(', '):''].filter(Boolean).join(' · ');card.appendChild(meta);
+   for(const [label,value] of [['Symptoms',m.symptoms],['Investigations',m.investigation],['Treatment reference',m.treatment]]){
+    if(value){const p=document.createElement('p');p.textContent=label+': '+value;card.appendChild(p);}
+   }
+   box.appendChild(card);
+  }
+ }
+ $('analyze').onclick=async()=>{
+  const transcript=$('transcript').value.trim();
+  if(!transcript){$('aiStatus').textContent='Record or type the presentation first.';return;}
+  $('analyze').disabled=true;$('aiStatus').textContent='AI is analysing the presentation…';$('aiOutput').value='';$('referenceMatches').innerHTML='';
+  const context={age:$('age').value,sex:$('sex').value,history:$('history').value,vitals:{BP:$('bp').value,pulse:$('pulse').value,temperature:$('temp').value,SpO2:$('spo2').value},examination:$('exam').value};
+  try{
+   const r=await fetch('/api/analyze',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({transcript,context})});
+   const d=await r.json();if(!r.ok)throw new Error(d.error||'Analysis failed');
+   $('aiOutput').value=d.analysis||'';renderReferenceMatches(d.matches||[]);
+   $('aiStatus').textContent='Draft ready — clinician verification required ✓';
+  }catch(e){$('aiStatus').textContent=e.message;}
+  finally{$('analyze').disabled=false;}
+ };
+ refreshStatus();
+})();
 </script></body></html>
