@@ -535,7 +535,82 @@ def home():
 })();
 </script>
 """
-    html = html.replace("</body>", "<style>.rx-analytics-privacy{max-width:1120px;margin:10px auto 18px;padding:10px 14px;border:1px solid #dbe7f1;background:#f6f9fc;border-radius:9px;color:#526273;font:12px/1.5 system-ui}</style><div class=\"rx-analytics-privacy\">Usage analytics: RxDesk records aggregate feature counts and broad clinical domains only. Patient names, contact details, raw narratives, audio, transcripts and AI responses are not stored in analytics.</div>" + structured_report_ui + "<style>\n#rxPdfPanel{margin:18px 0;padding:15px;border:1px solid #d7e2ec;border-radius:12px;background:#f8fbff}\n#rxPdfPanel h3{margin:0 0 6px;color:#164b63;font:700 16px system-ui}\n#rxPdfPanel p{margin:0 0 12px;color:#526273;font:13px/1.45 system-ui}\n#rxPdfButton{background:#176b68;color:#fff;border:0;border-radius:9px;padding:11px 17px;font:700 14px system-ui;cursor:pointer}\n#rxPdfButton:disabled{opacity:.65;cursor:wait}\n#rxPdfStatus{margin-left:10px;font:12px system-ui;color:#526273}\n</style>\n<script>\n(function(){\n function cleanText(v){return String(v||\"\").replace(/\\s+/g,\" \").trim();}\n function fieldLabel(el){\n  var bits=[];\n  if(el.id){var lab=document.querySelector('label[for=\"'+CSS.escape(el.id)+'\"]');if(lab)bits.push(lab.innerText);}\n  var parentLabel=el.closest(\"label\");if(parentLabel)bits.push(parentLabel.innerText);\n  var cell=el.closest(\"td,th\");\n  if(cell){var table=cell.closest(\"table\"),ix=Array.prototype.indexOf.call(cell.parentElement.children,cell),head=table&&table.querySelector(\"thead tr\");if(head&&head.children[ix])bits.push(head.children[ix].innerText);}\n  var p=el.parentElement;if(p&&p.querySelector(\"label\"))bits.push(p.querySelector(\"label\").innerText);\n  bits.push(el.getAttribute(\"aria-label\"),el.getAttribute(\"placeholder\"),el.name,el.id);\n  return cleanText(bits.filter(Boolean).join(\" · \")).slice(0,180);\n }\n function fields(){\n  return Array.from(document.querySelectorAll(\"input,textarea,select\"))\n   .filter(function(el){return el.id!==\"aiOutput\"&&![\"file\",\"password\",\"hidden\",\"submit\",\"button\"].includes((el.type||\"\").toLowerCase())&&!el.disabled;})\n   .map(function(el){return {label:fieldLabel(el),id:el.id||\"\",name:el.name||\"\",placeholder:el.getAttribute(\"placeholder\")||\"\",value:cleanText(el.value)};})\n   .filter(function(x){return x.value&&x.value.length<2000;});\n }\n function medicineRows(){\n  var rows=[];\n  document.querySelectorAll(\"tr,[class*='medicine-row'],[class*='medication-row']\").forEach(function(row){\n   var inputs=Array.from(row.querySelectorAll(\"input,textarea,select\")).filter(function(el){return cleanText(el.value);});\n   if(inputs.length<2)return;\n   var item={};\n   inputs.forEach(function(el){\n    var key=fieldLabel(el).toLowerCase(),value=cleanText(el.value);\n    if(/drug|medicine|medication|name/.test(key))item.medicine=value;\n    else if(/dose|strength/.test(key))item.dose=value;\n    else if(/route/.test(key))item.route=value;\n    else if(/frequency|freq/.test(key))item.frequency=value;\n    else if(/duration|days/.test(key))item.duration=value;\n    else if(/instruction|quantity|advice/.test(key))item.instructions=value;\n   });\n   if(Object.keys(item).length)rows.push(item);\n  });\n  return rows.slice(0,8);\n }\n function install(){\n  if(document.getElementById(\"rxPdfPanel\"))return;\n  var anchor=document.getElementById(\"rxStructuredReport\")||document.getElementById(\"aiOutput\");\n  if(!anchor)return;\n  var panel=document.createElement(\"section\");panel.id=\"rxPdfPanel\";\n  panel.innerHTML='<h3>Short prescription PDF</h3><p>Generate a compact, printable prescription-pad PDF from the consultation. Review it carefully before signing.</p><button id=\"rxPdfButton\" type=\"button\">Download short prescription PDF</button><span id=\"rxPdfStatus\" role=\"status\"></span>';\n  anchor.insertAdjacentElement(\"afterend\",panel);\n  document.getElementById(\"rxPdfButton\").addEventListener(\"click\",async function(){\n   var button=this,status=document.getElementById(\"rxPdfStatus\");button.disabled=true;status.textContent=\"Preparing PDF…\";\n   var analysis=document.getElementById(\"aiOutput\");\n   var payload={fields:fields(),analysis:analysis?analysis.value:\"\",medicationRows:medicineRows()};\n   try{\n    var res=await fetch(\"/api/prescription.pdf\",{method:\"POST\",headers:{\"Content-Type\":\"application/json\"},body:JSON.stringify(payload)});\n    if(!res.ok){var msg=\"PDF generation failed.\";try{var j=await res.json();msg=j.error||msg;}catch(e){}throw new Error(msg);}\n    var blob=await res.blob(),url=URL.createObjectURL(blob),a=document.createElement(\"a\");\n    a.href=url;a.download=(res.headers.get(\"Content-Disposition\")||\"\").match(/filename=\"([^\"]+)\"/)?.[1]||\"RxDesk_Prescription.pdf\";\n    document.body.appendChild(a);a.click();a.remove();setTimeout(function(){URL.revokeObjectURL(url);},2000);\n    status.textContent=\"PDF downloaded. Review all details before signing.\";\n   }catch(e){status.textContent=e.message||\"Could not generate PDF.\";}\n   finally{button.disabled=false;}\n  });\n }\n if(document.readyState===\"loading\")document.addEventListener(\"DOMContentLoaded\",install);else install();\n})();\n</script>" + "</body>"
+    pdf_download_ui = r"""
+<style>
+#rxPdfPanel{margin:18px 0;padding:15px;border:1px solid #d7e2ec;border-radius:12px;background:#f8fbff}
+#rxPdfPanel h3{margin:0 0 6px;color:#164b63;font:700 16px system-ui}
+#rxPdfPanel p{margin:0 0 12px;color:#526273;font:13px/1.45 system-ui}
+#rxPdfButton{background:#176b68;color:#fff;border:0;border-radius:9px;padding:11px 17px;font:700 14px system-ui;cursor:pointer}
+#rxPdfButton:disabled{opacity:.65;cursor:wait}
+#rxPdfStatus{margin-left:10px;font:12px system-ui;color:#526273}
+</style>
+<script>
+(function(){
+ function cleanText(v){return String(v||"").replace(/\\s+/g," ").trim();}
+ function labelFor(el){
+  var out=[];
+  if(el.id){var l=document.querySelector('label[for="'+CSS.escape(el.id)+'"]');if(l)out.push(l.innerText);}
+  var wrap=el.closest("label");if(wrap)out.push(wrap.innerText);
+  var cell=el.closest("td,th");
+  if(cell){var table=cell.closest("table"),ix=Array.prototype.indexOf.call(cell.parentElement.children,cell),head=table&&table.querySelector("thead tr");if(head&&head.children[ix])out.push(head.children[ix].innerText);}
+  var parent=el.parentElement;if(parent&&parent.querySelector("label"))out.push(parent.querySelector("label").innerText);
+  out.push(el.getAttribute("aria-label"),el.getAttribute("placeholder"),el.name,el.id);
+  return cleanText(out.filter(Boolean).join(" · ")).slice(0,180);
+ }
+ function getFields(){
+  return Array.from(document.querySelectorAll("input,textarea,select"))
+   .filter(function(el){return el.id!=="aiOutput"&&!["file","password","hidden","submit","button"].includes((el.type||"").toLowerCase())&&!el.disabled;})
+   .map(function(el){return {label:labelFor(el),id:el.id||"",name:el.name||"",placeholder:el.getAttribute("placeholder")||"",value:cleanText(el.value)};})
+   .filter(function(x){return x.value&&x.value.length<2000;});
+ }
+ function getMedicines(){
+  var result=[];
+  document.querySelectorAll("tr,[class*='medicine-row'],[class*='medication-row']").forEach(function(row){
+   var controls=Array.from(row.querySelectorAll("input,textarea,select")).filter(function(el){return cleanText(el.value);});
+   if(controls.length<2)return;
+   var item={};
+   controls.forEach(function(el){
+    var key=labelFor(el).toLowerCase(),value=cleanText(el.value);
+    if(/medicine|medication|drug|name/.test(key))item.medicine=value;
+    else if(/dose|strength/.test(key))item.dose=value;
+    else if(/route/.test(key))item.route=value;
+    else if(/frequency|freq/.test(key))item.frequency=value;
+    else if(/duration|days/.test(key))item.duration=value;
+    else if(/instruction|quantity/.test(key))item.instructions=value;
+   });
+   if(Object.keys(item).length)result.push(item);
+  });
+  return result.slice(0,8);
+ }
+ function install(){
+  if(document.getElementById("rxPdfPanel"))return;
+  var anchor=document.getElementById("rxStructuredReport")||document.getElementById("aiOutput");
+  if(!anchor)return;
+  var panel=document.createElement("section");panel.id="rxPdfPanel";
+  panel.innerHTML='<h3>Short prescription PDF</h3><p>Generate a compact, printable prescription-pad PDF from the consultation. Review it carefully before signing.</p><button id="rxPdfButton" type="button">Download short prescription PDF</button><span id="rxPdfStatus" role="status"></span>';
+  anchor.insertAdjacentElement("afterend",panel);
+  document.getElementById("rxPdfButton").addEventListener("click",async function(){
+   var button=this,status=document.getElementById("rxPdfStatus");button.disabled=true;status.textContent="Preparing PDF...";
+   var analysis=document.getElementById("aiOutput");
+   var data={fields:getFields(),analysis:analysis?analysis.value:"",medicationRows:getMedicines()};
+   try{
+    var response=await fetch("/api/prescription.pdf",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)});
+    if(!response.ok){var msg="PDF generation failed.";try{var err=await response.json();msg=err.error||msg;}catch(e){}throw new Error(msg);}
+    var blob=await response.blob(),url=URL.createObjectURL(blob),a=document.createElement("a");
+    a.href=url;a.download=(response.headers.get("Content-Disposition")||"").match(/filename="([^"]+)"/)?.[1]||"RxDesk_Prescription.pdf";
+    document.body.appendChild(a);a.click();a.remove();setTimeout(function(){URL.revokeObjectURL(url);},2000);
+    status.textContent="PDF downloaded. Review all details before signing.";
+   }catch(e){status.textContent=e.message||"Could not generate PDF.";}
+   finally{button.disabled=false;}
+  });
+ }
+ if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",install);else install();
+})();
+</script>
+"""
+    analytics_notice = "<style>.rx-analytics-privacy{max-width:1120px;margin:10px auto 18px;padding:10px 14px;border:1px solid #dbe7f1;background:#f6f9fc;border-radius:9px;color:#526273;font:12px/1.5 system-ui}</style><div class=\"rx-analytics-privacy\">Usage analytics: RxDesk records aggregate feature counts and broad clinical domains only. Patient names, contact details, raw narratives, audio, transcripts and AI responses are not stored in analytics.</div>"
+    html = html.replace("</body>", analytics_notice + structured_report_ui + pdf_download_ui + "</body>")
+
     return Response(html, mimetype="text/html")
 
 
