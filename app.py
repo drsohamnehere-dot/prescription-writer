@@ -6,6 +6,7 @@ import html
 import io
 import hmac
 import threading
+import sqlite3
 from pathlib import Path
 import requests
 from flask import Flask, jsonify, Response, request, g
@@ -16,6 +17,7 @@ app.config["MAX_CONTENT_LENGTH"] = 20 * 1024 * 1024
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
 OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
 ANALYTICS_DATABASE_URL = os.getenv("RXDESK_ANALYTICS_DATABASE_URL", "").strip()
+ANALYTICS_SQLITE_PATH = os.getenv("RXDESK_ANALYTICS_SQLITE_PATH", "/tmp/rxdesk_analytics.sqlite3")
 RXDESK_ADMIN_PASSWORD = os.getenv("RXDESK_ADMIN_PASSWORD", "")
 _ANALYTICS_READY = False
 _ANALYTICS_LOCK = threading.Lock()
@@ -57,34 +59,47 @@ def _clinical_domains(text):
 
 
 def _analytics_connection():
-    if not ANALYTICS_DATABASE_URL:
-        return None
-    import psycopg
-    return psycopg.connect(ANALYTICS_DATABASE_URL, connect_timeout=5, sslmode="require")
+    if ANALYTICS_DATABASE_URL:
+        import psycopg
+        return psycopg.connect(ANALYTICS_DATABASE_URL, connect_timeout=5, sslmode="require")
+    path = Path(ANALYTICS_SQLITE_PATH)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return sqlite3.connect(str(path), timeout=10)
 
 
 def _ensure_analytics_schema():
     global _ANALYTICS_READY
-    if not ANALYTICS_DATABASE_URL:
-        return False
     if _ANALYTICS_READY:
         return True
     with _ANALYTICS_LOCK:
         if _ANALYTICS_READY:
             return True
         with _analytics_connection() as conn:
-            conn.execute("CREATE SCHEMA IF NOT EXISTS rxdesk_analytics")
-            conn.execute("""
-                CREATE TABLE IF NOT EXISTS rxdesk_analytics.events (
-                    id BIGSERIAL PRIMARY KEY,
-                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-                    event_type TEXT NOT NULL,
-                    domains TEXT[] NOT NULL DEFAULT '{}',
-                    http_status INTEGER NOT NULL
-                )
-            """)
-            conn.execute("CREATE INDEX IF NOT EXISTS rxdesk_analytics_created_at_idx ON rxdesk_analytics.events (created_at)")
-            conn.execute("CREATE INDEX IF NOT EXISTS rxdesk_analytics_event_type_idx ON rxdesk_analytics.events (event_type)")
+            if ANALYTICS_DATABASE_URL:
+                conn.execute("CREATE SCHEMA IF NOT EXISTS rxdesk_analytics")
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS rxdesk_analytics.events (
+                        id BIGSERIAL PRIMARY KEY,
+                        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                        event_type TEXT NOT NULL,
+                        domains TEXT[] NOT NULL DEFAULT '{}',
+                        http_status INTEGER NOT NULL
+                    )
+                """)
+                conn.execute("CREATE INDEX IF NOT EXISTS rxdesk_analytics_created_at_idx ON rxdesk_analytics.events (created_at)")
+                conn.execute("CREATE INDEX IF NOT EXISTS rxdesk_analytics_event_type_idx ON rxdesk_analytics.events (event_type)")
+            else:
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS events (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                        event_type TEXT NOT NULL,
+                        domains TEXT NOT NULL DEFAULT '[]',
+                        http_status INTEGER NOT NULL
+                    )
+                """)
+                conn.execute("CREATE INDEX IF NOT EXISTS rxdesk_analytics_created_at_idx ON events (created_at)")
+                conn.execute("CREATE INDEX IF NOT EXISTS rxdesk_analytics_event_type_idx ON events (event_type)")
         _ANALYTICS_READY = True
     return True
 
@@ -94,12 +109,17 @@ def _save_analytics_event(event_type, domains=None, http_status=200):
         if not _ensure_analytics_schema():
             return
         with _analytics_connection() as conn:
-            conn.execute(
-                "INSERT INTO rxdesk_analytics.events (event_type, domains, http_status) VALUES (%s, %s, %s)",
-                (event_type, domains or [], int(http_status)),
-            )
+            if ANALYTICS_DATABASE_URL:
+                conn.execute(
+                    "INSERT INTO rxdesk_analytics.events (event_type, domains, http_status) VALUES (%s, %s, %s)",
+                    (event_type, domains or [], int(http_status)),
+                )
+            else:
+                conn.execute(
+                    "INSERT INTO events (event_type, domains, http_status) VALUES (?, ?, ?)",
+                    (event_type, json.dumps(domains or []), int(http_status)),
+                )
     except Exception:
-        # Analytics must never break clinical workflows.
         app.logger.exception("RxDesk analytics event could not be saved")
 
 
@@ -156,50 +176,88 @@ def _admin_auth_response():
 
 def _analytics_snapshot():
     if not _ensure_analytics_schema():
-        raise RuntimeError("Analytics database is not connected. Set RXDESK_ANALYTICS_DATABASE_URL in Render Environment.")
+        raise RuntimeError("Analytics storage is not configured.")
     with _analytics_connection() as conn:
-        totals = conn.execute("""
-            SELECT
-                COUNT(*) AS total_events,
-                COUNT(*) FILTER (WHERE event_type='page_view') AS page_views,
-                COUNT(*) FILTER (WHERE event_type='ai_analysis') AS ai_analyses,
-                COUNT(*) FILTER (WHERE event_type='catalogue_search') AS catalogue_searches,
-                COUNT(*) FILTER (WHERE event_type='voice_transcription') AS voice_requests,
-                COUNT(*) FILTER (WHERE event_type='catalogue_upload') AS catalogue_uploads,
-                COUNT(*) FILTER (WHERE created_at >= NOW() - INTERVAL '30 days') AS events_30d
-            FROM rxdesk_analytics.events
-        """).fetchone()
-        by_type = conn.execute("""
-            SELECT event_type, COUNT(*) FROM rxdesk_analytics.events
-            WHERE created_at >= NOW() - INTERVAL '30 days'
-            GROUP BY event_type ORDER BY COUNT(*) DESC
-        """).fetchall()
-        by_domain = conn.execute("""
-            SELECT d.domain, COUNT(*) FROM rxdesk_analytics.events
-            CROSS JOIN LATERAL UNNEST(domains) AS d(domain)
-            WHERE event_type IN ('ai_analysis','catalogue_search')
-              AND created_at >= NOW() - INTERVAL '30 days'
-            GROUP BY domain ORDER BY COUNT(*) DESC LIMIT 15
-        """).fetchall()
-        daily = conn.execute("""
-            SELECT DATE(created_at) AS day,
-                   COUNT(*) FILTER (WHERE event_type='page_view') AS page_views,
-                   COUNT(*) FILTER (WHERE event_type='ai_analysis') AS ai_analyses,
-                   COUNT(*) FILTER (WHERE event_type='catalogue_search') AS searches,
-                   COUNT(*) FILTER (WHERE event_type='voice_transcription') AS voice_requests
-            FROM rxdesk_analytics.events
-            WHERE created_at >= NOW() - INTERVAL '14 days'
-            GROUP BY DATE(created_at) ORDER BY day DESC
-        """).fetchall()
+        if ANALYTICS_DATABASE_URL:
+            totals = conn.execute("""
+                SELECT COUNT(*) AS total_events,
+                    COUNT(*) FILTER (WHERE event_type='page_view') AS page_views,
+                    COUNT(*) FILTER (WHERE event_type='ai_analysis') AS ai_analyses,
+                    COUNT(*) FILTER (WHERE event_type='catalogue_search') AS catalogue_searches,
+                    COUNT(*) FILTER (WHERE event_type='voice_transcription') AS voice_requests,
+                    COUNT(*) FILTER (WHERE event_type='catalogue_upload') AS catalogue_uploads,
+                    COUNT(*) FILTER (WHERE created_at >= NOW() - INTERVAL '30 days') AS events_30d
+                FROM rxdesk_analytics.events
+            """).fetchone()
+            by_type = conn.execute("""
+                SELECT event_type, COUNT(*) FROM rxdesk_analytics.events
+                WHERE created_at >= NOW() - INTERVAL '30 days'
+                GROUP BY event_type ORDER BY COUNT(*) DESC
+            """).fetchall()
+            by_domain = conn.execute("""
+                SELECT d.domain, COUNT(*) FROM rxdesk_analytics.events
+                CROSS JOIN LATERAL UNNEST(domains) AS d(domain)
+                WHERE event_type IN ('ai_analysis','catalogue_search')
+                  AND created_at >= NOW() - INTERVAL '30 days'
+                GROUP BY d.domain ORDER BY COUNT(*) DESC LIMIT 15
+            """).fetchall()
+            daily = conn.execute("""
+                SELECT DATE(created_at) AS day,
+                    COUNT(*) FILTER (WHERE event_type='page_view') AS page_views,
+                    COUNT(*) FILTER (WHERE event_type='ai_analysis') AS ai_analyses,
+                    COUNT(*) FILTER (WHERE event_type='catalogue_search') AS searches,
+                    COUNT(*) FILTER (WHERE event_type='voice_transcription') AS voice_requests
+                FROM rxdesk_analytics.events
+                WHERE created_at >= NOW() - INTERVAL '14 days'
+                GROUP BY DATE(created_at) ORDER BY day DESC
+            """).fetchall()
+        else:
+            totals = conn.execute("""
+                SELECT COUNT(*),
+                    SUM(CASE WHEN event_type='page_view' THEN 1 ELSE 0 END),
+                    SUM(CASE WHEN event_type='ai_analysis' THEN 1 ELSE 0 END),
+                    SUM(CASE WHEN event_type='catalogue_search' THEN 1 ELSE 0 END),
+                    SUM(CASE WHEN event_type='voice_transcription' THEN 1 ELSE 0 END),
+                    SUM(CASE WHEN event_type='catalogue_upload' THEN 1 ELSE 0 END),
+                    SUM(CASE WHEN created_at >= datetime('now','-30 days') THEN 1 ELSE 0 END)
+                FROM events
+            """).fetchone()
+            by_type = conn.execute("""
+                SELECT event_type, COUNT(*) FROM events
+                WHERE created_at >= datetime('now','-30 days')
+                GROUP BY event_type ORDER BY COUNT(*) DESC
+            """).fetchall()
+            domain_counts = {}
+            for (domains_json,) in conn.execute("""
+                SELECT domains FROM events
+                WHERE event_type IN ('ai_analysis','catalogue_search')
+                  AND created_at >= datetime('now','-30 days')
+            """).fetchall():
+                try:
+                    for domain in json.loads(domains_json or "[]"):
+                        domain_counts[domain] = domain_counts.get(domain, 0) + 1
+                except (TypeError, ValueError):
+                    continue
+            by_domain = sorted(domain_counts.items(), key=lambda x: x[1], reverse=True)[:15]
+            daily = conn.execute("""
+                SELECT DATE(created_at),
+                    SUM(CASE WHEN event_type='page_view' THEN 1 ELSE 0 END),
+                    SUM(CASE WHEN event_type='ai_analysis' THEN 1 ELSE 0 END),
+                    SUM(CASE WHEN event_type='catalogue_search' THEN 1 ELSE 0 END),
+                    SUM(CASE WHEN event_type='voice_transcription' THEN 1 ELSE 0 END)
+                FROM events
+                WHERE created_at >= datetime('now','-14 days')
+                GROUP BY DATE(created_at) ORDER BY DATE(created_at) DESC
+            """).fetchall()
     keys = ["total_events", "page_views", "ai_analyses", "catalogue_searches", "voice_requests", "catalogue_uploads", "events_30d"]
     return {
         "totals": {key: int(value or 0) for key, value in zip(keys, totals)},
         "by_type": [{"event": row[0], "count": int(row[1])} for row in by_type],
         "by_domain": [{"domain": row[0], "count": int(row[1])} for row in by_domain],
-        "daily": [{"date": row[0].isoformat(), "page_views": int(row[1]), "ai_analyses": int(row[2]), "searches": int(row[3]), "voice_requests": int(row[4])} for row in daily],
-        "privacy": "Aggregate event counts and broad clinical domains only. No patient names, contact details, raw narratives, audio, transcripts, or AI outputs are stored.",
+        "daily": [{"date": str(row[0]), "page_views": int(row[1] or 0), "ai_analyses": int(row[2] or 0), "searches": int(row[3] or 0), "voice_requests": int(row[4] or 0)} for row in daily],
+        "storage": "PostgreSQL" if ANALYTICS_DATABASE_URL else "Temporary SQLite on Render",
+        "privacy": "Aggregate feature counts and broad clinical domains only. No patient names, contact details, raw narratives, audio, transcripts, or AI outputs are stored."
     }
-
 
 @app.get("/admin/analytics")
 def admin_analytics():
