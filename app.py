@@ -175,8 +175,8 @@ def _analytics_snapshot():
             GROUP BY event_type ORDER BY COUNT(*) DESC
         """).fetchall()
         by_domain = conn.execute("""
-            SELECT domain, COUNT(*) FROM rxdesk_analytics.events
-            CROSS JOIN LATERAL UNNEST(domains) AS domain
+            SELECT d.domain, COUNT(*) FROM rxdesk_analytics.events
+            CROSS JOIN LATERAL UNNEST(domains) AS d(domain)
             WHERE event_type IN ('ai_analysis','catalogue_search')
               AND created_at >= NOW() - INTERVAL '30 days'
             GROUP BY domain ORDER BY COUNT(*) DESC LIMIT 15
