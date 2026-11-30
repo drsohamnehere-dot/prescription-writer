@@ -562,7 +562,7 @@ def home():
   return Array.from(document.querySelectorAll("button")).find(function(b){return /clear.{0,30}transcri|clear transcript/i.test(txt(b.innerText));});
  }
  function findFallbackButton(){
-  return Array.from(document.querySelectorAll("button")).find(function(b){return /stop\\s*&?\\s*transcri|stop recording/i.test(txt(b.innerText));});
+  return Array.from(document.querySelectorAll("button")).find(function(b){return /stop\s*&?\s*transcri|stop recording/i.test(txt(b.innerText));});
  }
  function install(){
   if(document.getElementById("rxVisualCameraWrap"))return true;
@@ -588,7 +588,7 @@ def home():
    result.style.display="none";result.textContent="";window.rxDeskVisualFindings="";
    if(objectUrl){URL.revokeObjectURL(objectUrl);objectUrl=null;}
    if(!selected){preview.style.display="none";status.textContent="";return;}
-   if(!/^image\\/(jpeg|png|webp)$/.test(selected.type)||selected.size>8*1024*1024){
+   if(!/^image\/(jpeg|png|webp)$/.test(selected.type)||selected.size>8*1024*1024){
     selected=null;file.value="";analyze.disabled=true;preview.style.display="none";status.textContent="Choose JPEG, PNG or WEBP up to 8 MB.";return;
    }
    objectUrl=URL.createObjectURL(selected);preview.src=objectUrl;preview.style.display="block";
