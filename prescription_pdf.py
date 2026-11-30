@@ -4,6 +4,7 @@ import io
 from datetime import datetime
 from pathlib import Path
 from xml.sax.saxutils import escape
+from devanagari_reportlab import Shaper
 
 def plain(value, limit=900):
     text = str(value or "").strip().replace("**", "")
@@ -55,15 +56,16 @@ def build_short_prescription_pdf(payload):
     output = io.BytesIO()
 
     font, bold = "Helvetica", "Helvetica-Bold"
-    normal_path = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
-    bold_path = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+    shaper = None
     try:
-        if Path(normal_path).exists() and Path(bold_path).exists():
-            pdfmetrics.registerFont(TTFont("RxFont", normal_path))
-            pdfmetrics.registerFont(TTFont("RxFontBold", bold_path))
-            font, bold = "RxFont", "RxFontBold"
+        # HarfBuzz + bundled Noto Sans Devanagari fixes square glyphs and
+        # positions Devanagari vowel signs correctly in generated PDFs.
+        shaper = Shaper()
+        shaped_styles = shaper.styles()
+        font = shaped_styles["body"].fontName
+        bold = shaped_styles["heading"].fontName
     except Exception:
-        pass
+        shaper = None
 
     styles = getSampleStyleSheet()
     styles.add(ParagraphStyle(name="RxTitle", parent=styles["Title"], fontName=bold, fontSize=16, leading=19, textColor=colors.HexColor("#164B63"), alignment=0, spaceAfter=2))
@@ -75,7 +77,11 @@ def build_short_prescription_pdf(payload):
     styles.add(ParagraphStyle(name="RxWarn", parent=styles["BodyText"], fontName=bold, fontSize=6.5, leading=8, textColor=colors.HexColor("#9A3412")))
 
     def p(value, style="RxBody"):
-        safe = escape(plain(value, 1400)).replace("\n", "<br/>")
+        source = plain(value, 1400)
+        if shaper is not None:
+            safe = shaper.markup(source, linebreaks=True)
+        else:
+            safe = escape(source).replace("\\n", "<br/>")
         return Paragraph(safe or "-", styles[style])
 
     def add_section(story, title, text, limit=650):

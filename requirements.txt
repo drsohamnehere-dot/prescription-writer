@@ -4,3 +4,4 @@ requests>=2.31,<3.0
 openpyxl>=3.1,<4.0
 psycopg[binary]>=3.2,<4.0
 reportlab>=4.2,<5.0
+devanagari-reportlab @ git+https://github.com/kbhatia01/devanagari-reportlab.git

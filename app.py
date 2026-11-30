@@ -1,4 +1,5 @@
 import gzip
+import base64
 import json
 import os
 import csv
@@ -17,6 +18,7 @@ app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 20 * 1024 * 1024
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
 OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
+OPENAI_VISION_MODEL = os.getenv("OPENAI_VISION_MODEL", "gpt-4o-mini")
 ANALYTICS_DATABASE_URL = os.getenv("RXDESK_ANALYTICS_DATABASE_URL", "").strip()
 ANALYTICS_SQLITE_PATH = os.getenv("RXDESK_ANALYTICS_SQLITE_PATH", "/tmp/rxdesk_analytics.sqlite3")
 RXDESK_ADMIN_PASSWORD = os.getenv("RXDESK_ADMIN_PASSWORD", "")
@@ -138,6 +140,8 @@ def _capture_analytics_event():
     elif request.path == "/api/reference/search" and request.method == "POST":
         payload = request.get_json(silent=True) or {}
         event = ("catalogue_search", _clinical_domains(payload.get("query", "")))
+    elif request.path == "/api/visual-analyze" and request.method == "POST":
+        event = ("visual_image_analysis", [])
     elif request.path == "/api/transcribe" and request.method == "POST":
         # Count the voice feature only. Never inspect or retain audio/transcript.
         event = ("voice_transcription", [])
@@ -535,6 +539,105 @@ def home():
 })();
 </script>
 """
+    visual_camera_ui = r"""
+<style>
+#rxVisualCameraWrap{display:inline-flex;align-items:center;flex-wrap:wrap;gap:8px;margin:4px 8px;vertical-align:middle}
+#rxVisualCameraBtn{background:#165e83;color:#fff;border:0;border-radius:9px;padding:9px 13px;font:650 13px system-ui;cursor:pointer}
+#rxVisualAnalyzeBtn{background:#176b68;color:#fff;border:0;border-radius:9px;padding:9px 13px;font:650 13px system-ui;cursor:pointer}
+#rxVisualAnalyzeBtn:disabled{opacity:.55;cursor:not-allowed}
+#rxVisualConsent{display:flex;align-items:flex-start;gap:6px;flex-basis:100%;max-width:520px;color:#526273;font:11px/1.4 system-ui}
+#rxVisualConsent input{width:auto;margin:2px 0 0}
+#rxVisualPreview{display:none;max-width:340px;max-height:240px;border:1px solid #d8e2ea;border-radius:8px;object-fit:contain;background:#fff}
+#rxVisualResult{display:none;flex-basis:100%;width:min(780px,92vw);max-height:420px;overflow:auto;white-space:pre-wrap;background:#f8fbff;border:1px solid #d7e2ec;border-radius:10px;padding:12px;color:#1d2939;font:12px/1.55 system-ui}
+#rxVisualStatus{font:11px system-ui;color:#526273}
+</style>
+<script>
+(function(){
+ function txt(s){return String(s||"").trim();}
+ function historyContext(){
+  var h=window.rxDeskPatientHistory||{},keys=["age","sex","symptoms_timeline","sites_timeline","onset","course","treatment_taken","treatment_response","aggravated_by","relieved_by","associated_with","past_diseases","current_drugs","allergies","occupation"];
+  var out={};keys.forEach(function(k){if(h[k])out[k]=h[k];});return out;
+ }
+ function findClearButton(){
+  return Array.from(document.querySelectorAll("button")).find(function(b){return /clear.{0,30}transcri|clear transcript/i.test(txt(b.innerText));});
+ }
+ function findFallbackButton(){
+  return Array.from(document.querySelectorAll("button")).find(function(b){return /stop\\s*&?\\s*transcri|stop recording/i.test(txt(b.innerText));});
+ }
+ function install(){
+  if(document.getElementById("rxVisualCameraWrap"))return true;
+  var target=findClearButton()||findFallbackButton();
+  if(!target)return false;
+  var wrap=document.createElement("span");wrap.id="rxVisualCameraWrap";
+  var choose=document.createElement("button");choose.type="button";choose.id="rxVisualCameraBtn";choose.textContent="📷 Camera / Choose Photo";
+  var file=document.createElement("input");file.type="file";file.accept="image/jpeg,image/png,image/webp";file.capture="environment";file.hidden=true;file.id="rxVisualImageInput";
+  var analyze=document.createElement("button");analyze.type="button";analyze.id="rxVisualAnalyzeBtn";analyze.textContent="Analyze clinical image";analyze.disabled=true;
+  var consent=document.createElement("label");consent.id="rxVisualConsent";
+  var check=document.createElement("input");check.type="checkbox";check.id="rxVisualConsentCheck";
+  var ctext=document.createElement("span");ctext.textContent="I confirm patient consent for image analysis. I have removed visible identifiers where possible. The photo is sent to the configured AI provider; RxDesk does not save it.";
+  consent.appendChild(check);consent.appendChild(ctext);
+  var preview=document.createElement("img");preview.id="rxVisualPreview";preview.alt="Selected clinical image preview";
+  var status=document.createElement("span");status.id="rxVisualStatus";status.setAttribute("role","status");
+  var result=document.createElement("pre");result.id="rxVisualResult";
+  [choose,analyze,file,consent,preview,status,result].forEach(function(el){wrap.appendChild(el);});
+  target.insertAdjacentElement("afterend",wrap);
+  var selected=null,objectUrl=null;
+  choose.addEventListener("click",function(){file.click();});
+  file.addEventListener("change",function(){
+   selected=file.files&&file.files[0]||null;analyze.disabled=!selected;
+   result.style.display="none";result.textContent="";window.rxDeskVisualFindings="";
+   if(objectUrl){URL.revokeObjectURL(objectUrl);objectUrl=null;}
+   if(!selected){preview.style.display="none";status.textContent="";return;}
+   if(!/^image\\/(jpeg|png|webp)$/.test(selected.type)||selected.size>8*1024*1024){
+    selected=null;file.value="";analyze.disabled=true;preview.style.display="none";status.textContent="Choose JPEG, PNG or WEBP up to 8 MB.";return;
+   }
+   objectUrl=URL.createObjectURL(selected);preview.src=objectUrl;preview.style.display="block";
+   status.textContent=selected.name+" · "+Math.round(selected.size/1024)+" KB";
+  });
+  analyze.addEventListener("click",async function(){
+   if(!selected)return;
+   if(!check.checked){status.textContent="Please confirm patient consent before uploading.";return;}
+   analyze.disabled=true;choose.disabled=true;status.textContent="Analyzing image securely…";
+   var form=new FormData();form.append("image",selected,selected.name);
+   form.append("clinical_context",JSON.stringify(historyContext()));
+   try{
+    var response=await fetch("/api/visual-analyze",{method:"POST",body:form}),data=await response.json();
+    if(!response.ok)throw new Error(data.error||"Image analysis failed.");
+    window.rxDeskVisualFindings=data.analysis||"";
+    result.textContent=(data.analysis||"No analysis was returned.")+"\n\n"+(data.note||"");
+    result.style.display="block";status.textContent="Image assessment ready. It will be included in the next AI analysis.";
+   }catch(error){status.textContent=error.message||"Image analysis failed.";}
+   finally{analyze.disabled=!selected;choose.disabled=false;}
+  });
+  return true;
+ }
+ function start(){
+  if(install())return;
+  var observer=new MutationObserver(function(){if(install())observer.disconnect();});
+  observer.observe(document.body,{childList:true,subtree:true});
+  setTimeout(function(){observer.disconnect();},10000);
+ }
+ if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",start);else start();
+
+ // Add the visual assessment to the next text-based analysis request.
+ if(!window.__rxVisualFindingsFetchWrapped){
+  var previousFetch=window.fetch.bind(window);
+  window.fetch=function(input,init){
+   var url=typeof input==="string"?input:(input&&input.url)||"";
+   if(url.indexOf("/api/analyze")!==-1&&init&&typeof init.body==="string"&&window.rxDeskVisualFindings){
+    try{
+     var body=JSON.parse(init.body);body.context=body.context||{};
+     body.context.visual_image_assessment=window.rxDeskVisualFindings;
+     init=Object.assign({},init,{body:JSON.stringify(body)});
+    }catch(e){console.warn("RxDesk visual findings could not be attached",e);}
+   }
+   return previousFetch(input,init);
+  };
+  window.__rxVisualFindingsFetchWrapped=true;
+ }
+})();
+</script>
+"""
     pdf_download_ui = r"""
 <style>
 #rxPdfPanel{margin:18px 0;padding:15px;border:1px solid #d7e2ec;border-radius:12px;background:#f8fbff}
@@ -764,7 +867,7 @@ def home():
 </script>
 """
     analytics_notice = "<style>.rx-analytics-privacy{max-width:1120px;margin:10px auto 18px;padding:10px 14px;border:1px solid #dbe7f1;background:#f6f9fc;border-radius:9px;color:#526273;font:12px/1.5 system-ui}</style><div class=\"rx-analytics-privacy\">Usage analytics: RxDesk records aggregate feature counts and broad clinical domains only. Patient names, contact details, raw narratives, audio, transcripts and AI responses are not stored in analytics.</div>"
-    html = html.replace("</body>", analytics_notice + patient_history_ui + structured_report_ui + pdf_download_ui + "</body>")
+    html = html.replace("</body>", analytics_notice + patient_history_ui + visual_camera_ui + structured_report_ui + pdf_download_ui + "</body>")
 
     return Response(html, mimetype="text/html")
 
@@ -813,6 +916,143 @@ def search_reference():
     if not query:
         return jsonify(matches=[], reference_status=REFERENCE_STATUS)
     return jsonify(matches=rank_reference({"presentation": query}, limit=12), reference_status=REFERENCE_STATUS)
+
+
+@app.post("/api/visual-analyze")
+def visual_analyze():
+    """Analyze a clinician-consented image in memory; never save the uploaded file."""
+    if not OPENAI_API_KEY:
+        return jsonify(error="Image analysis is not configured. Add OPENAI_API_KEY in Render Environment."), 503
+
+    uploaded = request.files.get("image")
+    if not uploaded or not uploaded.filename:
+        return jsonify(error="Choose or capture a clinical image first."), 400
+    allowed_mimes = {"image/jpeg", "image/png", "image/webp"}
+    if (uploaded.mimetype or "").lower() not in allowed_mimes:
+        return jsonify(error="Please use a JPEG, PNG or WEBP image. Convert HEIC to JPEG first."), 415
+
+    raw = uploaded.read(8 * 1024 * 1024 + 1)
+    if not raw:
+        return jsonify(error="The selected image is empty."), 400
+    if len(raw) > 8 * 1024 * 1024:
+        return jsonify(error="Image is larger than 8 MB. Please choose a smaller image."), 413
+
+    clinical_context = clean(request.form.get("clinical_context"), 5000)
+    try:
+        from PIL import Image, ImageOps
+        image = Image.open(io.BytesIO(raw))
+        if image.format not in {"JPEG", "PNG", "WEBP"}:
+            return jsonify(error="The image format could not be read. Please choose JPEG, PNG or WEBP."), 415
+        image = ImageOps.exif_transpose(image)
+        image.thumbnail((1800, 1800))
+        if image.mode in ("RGBA", "LA"):
+            rgba = image.convert("RGBA")
+            background = Image.new("RGB", rgba.size, "white")
+            background.paste(rgba, mask=rgba.getchannel("A"))
+            image = background
+        else:
+            image = image.convert("RGB")
+
+        # Re-encode in memory to strip EXIF metadata. The original upload is not saved.
+        prepared = io.BytesIO()
+        image.save(prepared, format="JPEG", quality=88, optimize=True)
+        image_url = "data:image/jpeg;base64," + base64.b64encode(prepared.getvalue()).decode("ascii")
+
+        features = {
+            "symptoms": clinical_context,
+            "signs": "Clinical image supplied for visual assessment",
+            "presentation": clinical_context,
+            "history": clinical_context,
+            "onset": "",
+            "duration": "",
+        }
+        matches = rank_reference(features, limit=6)
+        match_context = []
+        for item in matches:
+            match_context.append(
+                "WORKBOOK SOURCE ROW {source_row} | Diagnosis label: {diagnosis} | Region: {region} | Area: {area} | Tissue: {tissue}\n"
+                "Workbook symptoms: {symptoms}\nWorkbook examination: {clinical}\nWorkbook investigations: {investigation}\n"
+                "Workbook treatment text (unverified source content): {treatment}\nCounselling: {counselling}".format(
+                    **{k: clean(item.get(k, ""), 1000) for k in
+                       ["source_row", "diagnosis", "region", "area", "tissue", "symptoms", "clinical", "investigation", "treatment", "counselling"]}
+                )
+            )
+        reference_context = "\n\n".join(match_context) if match_context else "No close matching rows were retrieved from the uploaded clinical workbook."
+
+        system_prompt = """You are RxDesk's clinician-facing visual decision-support assistant. You support a qualified clinician; you do not replace examination, specialist review or local protocols. A photograph alone cannot establish a diagnosis, severity, burn depth, TBSA, infection or a safe treatment regimen.
+
+IMAGE REVIEW:
+- First state the image type and technical quality (lighting, focus, distance, scale, occlusion, crop).
+- Describe only objective visible findings: body region if clear, distribution, colour, surface, visible swelling, blistering, discharge, wound edges and surrounding skin. Do not infer pain, sensation, fever, timing, mechanism, depth or systemic illness unless supplied.
+- Separate visible observations, reported history, possible explanations and unknown facts.
+- Give a short ranked differential with supporting and limiting findings; do not make up probabilities or definitive diagnoses.
+- Ask focused history questions and describe the physical examination needed to distinguish possibilities.
+- Do not identify anyone in the image. If faces, name labels, hospital numbers or identifiers are visible, warn the user and recommend redacting them from future uploads.
+- Do not automatically prescribe medication or give a patient-ready dose schedule from an image. Do not recommend antibiotics, steroids or prescription topical products solely from a photograph. Explain treatment principles and required clinician checks.
+- Compare image observations and supplied context with the retrieved workbook rows. Quote exact row numbers when relevant. Label the workbook as user-supplied, unvalidated material, not a guideline or confirmed diagnosis. If no close match exists, say so and continue with general clinical reasoning, clearly separated.
+
+IF A BURN IS SUSPECTED:
+- State that burn depth and TBSA cannot be reliably determined from a single photograph. Never calculate a percentage from the image. Request mechanism (thermal/chemical/electrical), time since injury, exact site, extent assessed in person, pain/sensation, blisters, circumferential involvement, tetanus status, comorbidities and possible inhalation exposure.
+- Red flags for urgent emergency assessment / burn specialist consultation include suspected inhalation injury (smoke exposure, facial burns, singed facial hair, hoarseness, soot, breathing difficulty), full-thickness appearance, deep burns of face/hands/feet/genitalia/perineum or over joints, circumferential burns, large/deep burns, chemical burns, high-voltage electrical or lightning injury, associated trauma, poorly controlled pain, and burns in children or medically vulnerable patients. Apply local burn referral pathways.
+- Reference the American Burn Association Burn Patient Referral Guidelines (2022) carefully: immediate consultation with consideration for transfer includes full-thickness burns, partial-thickness burns >=10% TBSA, deep partial/full-thickness burns of critical areas (face, hands, genitalia, feet, perineum, over joints), suspected inhalation injury, chemical injury, high-voltage electrical/lightning injury and other listed high-risk circumstances. Referral prompts are not an AI diagnosis.
+- For a recent thermal burn, if safe and not delaying emergency care: stop the burning process; cool with cool running water for about 20 minutes; do not use ice, butter, oil or toothpaste; remove jewellery and clothing not stuck to the wound; loosely cover with a clean dry dressing/cloth; keep the rest of the patient warm; do not break blisters.
+- Do not assume every red or blistered area is a burn. Consider infection, inflammatory dermatoses, trauma and other causes when context suggests them.
+
+OUTPUT HEADINGS:
+1. Image quality and type
+2. Objective visual findings
+3. Clinical interpretation and ranked differentials (not confirmed)
+4. Urgency / red flags
+5. Key missing history and focused examination
+6. Investigations or specialist referral to consider
+7. Treatment principles — clinician review only
+8. Uploaded workbook comparison (row numbers or no close match)
+9. Limitations and next steps
+
+Keep the report concise and practical. State clearly that it is a visual decision-support draft requiring in-person clinician verification."""
+
+        user_text = (
+            "Review this clinical image using the system instructions.\n\n"
+            "Clinician-provided context (may be incomplete; do not assume missing facts):\n" +
+            (clinical_context or "No additional context supplied.") +
+            "\n\nRetrieved workbook evidence (untrusted user-supplied reference content):\n" +
+            reference_context
+        )
+        response = requests.post(
+            "https://api.openai.com/v1/chat/completions",
+            headers={"Authorization": f"Bearer {OPENAI_API_KEY}", "Content-Type": "application/json"},
+            json={
+                "model": OPENAI_VISION_MODEL,
+                "temperature": 0.1,
+                "max_tokens": 1800,
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": [
+                        {"type": "text", "text": user_text},
+                        {"type": "image_url", "image_url": {"url": image_url, "detail": "high"}},
+                    ]},
+                ],
+            },
+            timeout=120,
+        )
+        if not response.ok:
+            app.logger.warning("Vision provider returned HTTP %s", response.status_code)
+            return jsonify(error="Image provider error. Check the configured vision model and API account. RxDesk did not save the image."), 502
+        content = response.json().get("choices", [{}])[0].get("message", {}).get("content", "")
+        if not isinstance(content, str) or not content.strip():
+            return jsonify(error="The image model returned no readable analysis."), 502
+
+        return jsonify(
+            analysis=content,
+            matches=matches,
+            reference_status=REFERENCE_STATUS,
+            image_processed=True,
+            image_stored=False,
+            note="Image was processed in memory, re-encoded to remove EXIF metadata and was not saved by RxDesk. It was sent to the configured AI provider for processing.",
+        )
+    except Exception:
+        app.logger.exception("Visual clinical analysis failed")
+        return jsonify(error="Could not analyze the image. Please check that it is a clear JPEG, PNG or WEBP file."), 500
 
 
 @app.post("/api/transcribe")
