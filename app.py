@@ -674,7 +674,7 @@ def home():
  }
  function addPatientNote(){
   if(document.querySelector(".rx-patient-particulars-note"))return;
-  var heads=Array.from(document.querySelectorAll("h1,h2,h3,h4,legend,strong"));
+  var heads=Array.from(document.querySelectorAll("h1,h2,h3,h4,legend,strong,div,p,span"));
   var target=heads.find(function(el){return /^patient particulars$|^patient details$/i.test(txt(el.innerText));});
   if(target){
    var note=document.createElement("div");note.className="rx-patient-particulars-note";
@@ -869,15 +869,13 @@ def analyze():
         patient_history.pop("monthly_income", None)
         patient_history.pop("dependants", None)
     patient_history = {key: value for key, value in patient_history.items() if value}
-    if not any([presentation, features["symptoms"], features["signs"]]):
+    if not any([presentation, features["symptoms"], features["signs"], patient_history.get("symptoms_timeline")]):
         return jsonify(error="Enter symptoms, signs or a patient presentation before analysis."), 400
 
     features["symptoms"] = clean(" | ".join(x for x in [features["symptoms"], patient_history.get("symptoms_timeline", ""), patient_history.get("sites_timeline", "")] if x), 5000)
     features["history"] = clean(" | ".join(x for x in [features["history"], patient_history.get("past_diseases", ""), patient_history.get("current_drugs", ""), patient_history.get("allergies", "")] if x), 4000)
     if not features["onset"]:
         features["onset"] = clean(patient_history.get("onset", ""), 300)
-    if not features["duration"]:
-        features["duration"] = clean(patient_history.get("course", ""), 300)
     matches = rank_reference(features, limit=8)
     match_context = []
     for item in matches:
