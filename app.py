@@ -1032,8 +1032,8 @@ Keep the report concise and practical. State clearly that it is a visual decisio
             headers={"Authorization": f"Bearer {OPENAI_API_KEY}", "Content-Type": "application/json"},
             json={
                 "model": OPENAI_VISION_MODEL,
-                "temperature": 0.1,
-                "max_tokens": 1800,
+                "reasoning_effort": "low",
+                "max_completion_tokens": 2200,
                 "messages": [
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": [
