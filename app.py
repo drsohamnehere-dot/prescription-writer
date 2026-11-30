@@ -1,15 +1,288 @@
 import gzip
 import json
 import os
+import csv
+import html
+import io
+import hmac
+import threading
 from pathlib import Path
 import requests
-from flask import Flask, jsonify, Response, request
+from flask import Flask, jsonify, Response, request, g
 from clinical_engine import REFERENCE_RECORDS, REFERENCE_STATUS, rank_reference, replace_reference_from_xlsx
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 20 * 1024 * 1024
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
 OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
+ANALYTICS_DATABASE_URL = os.getenv("RXDESK_ANALYTICS_DATABASE_URL", "").strip()
+RXDESK_ADMIN_PASSWORD = os.getenv("RXDESK_ADMIN_PASSWORD", "")
+_ANALYTICS_READY = False
+_ANALYTICS_LOCK = threading.Lock()
+
+
+
+
+# ---------------------------------------------------------------------------
+# Privacy-preserving product analytics.
+# Only event type, HTTP outcome, and broad clinical domains are stored.
+# Never store patient narratives, names, DOBs, contacts, addresses, transcripts,
+# audio, exact search text, or AI output.
+# ---------------------------------------------------------------------------
+ANALYTICS_DOMAINS = {
+    "Respiratory": ("cough", "breathlessness", "dyspnea", "dyspnoea", "wheeze", "sputum", "asthma", "pneumonia", "bronchitis", "chest congestion"),
+    "Cardiovascular": ("chest pain", "palpitation", "palpitations", "hypertension", "blood pressure", "heart", "cardiac", "tachycardia", "syncope"),
+    "Gastrointestinal": ("abdominal", "abdomen", "stomach", "vomit", "vomiting", "nausea", "diarrhea", "diarrhoea", "constipation", "jaundice", "liver", "stool", "gastritis"),
+    "Neurology": ("headache", "migraine", "seizure", "convulsion", "weakness", "numbness", "dizziness", "vertigo", "stroke", "tremor", "paralysis"),
+    "Dermatology": ("rash", "itching", "pruritus", "skin", "acne", "eczema", "psoriasis", "lesion", "hair loss", "nail"),
+    "Musculoskeletal / Orthopaedics": ("joint", "bone", "fracture", "back pain", "neck pain", "muscle", "limb pain", "arthritis", "swelling", "sprain"),
+    "ENT": ("ear", "nose", "throat", "sinus", "hearing", "tonsil", "vertigo", "nasal"),
+    "Ophthalmology": ("eye", "vision", "blurred vision", "red eye", "conjunctivitis", "cataract", "glaucoma"),
+    "Genitourinary": ("urine", "urinary", "dysuria", "hematuria", "haematuria", "kidney", "renal", "frequency of urination"),
+    "Reproductive health": ("menstrual", "period", "pregnancy", "pregnant", "vaginal", "pelvic", "breast", "infertility"),
+    "Endocrine / Metabolic": ("diabetes", "glucose", "thyroid", "weight gain", "weight loss", "hypothyroid", "hyperthyroid"),
+    "Mental health": ("anxiety", "depression", "mood", "panic", "sleep", "insomnia", "stress"),
+    "General / Infectious": ("fever", "fatigue", "weakness", "infection", "body ache", "pain"),
+}
+
+
+def _clinical_domains(text):
+    """Return broad body-system tags only; the source text is never persisted."""
+    value = str(text or "").lower()
+    found = []
+    for domain, words in ANALYTICS_DOMAINS.items():
+        if any(word in value for word in words):
+            found.append(domain)
+    return found[:5] or ["Unclassified"]
+
+
+def _analytics_connection():
+    if not ANALYTICS_DATABASE_URL:
+        return None
+    import psycopg
+    return psycopg.connect(ANALYTICS_DATABASE_URL, connect_timeout=5, sslmode="require")
+
+
+def _ensure_analytics_schema():
+    global _ANALYTICS_READY
+    if not ANALYTICS_DATABASE_URL:
+        return False
+    if _ANALYTICS_READY:
+        return True
+    with _ANALYTICS_LOCK:
+        if _ANALYTICS_READY:
+            return True
+        with _analytics_connection() as conn:
+            conn.execute("CREATE SCHEMA IF NOT EXISTS rxdesk_analytics")
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS rxdesk_analytics.events (
+                    id BIGSERIAL PRIMARY KEY,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    event_type TEXT NOT NULL,
+                    domains TEXT[] NOT NULL DEFAULT '{}',
+                    http_status INTEGER NOT NULL
+                )
+            """)
+            conn.execute("CREATE INDEX IF NOT EXISTS rxdesk_analytics_created_at_idx ON rxdesk_analytics.events (created_at)")
+            conn.execute("CREATE INDEX IF NOT EXISTS rxdesk_analytics_event_type_idx ON rxdesk_analytics.events (event_type)")
+        _ANALYTICS_READY = True
+    return True
+
+
+def _save_analytics_event(event_type, domains=None, http_status=200):
+    try:
+        if not _ensure_analytics_schema():
+            return
+        with _analytics_connection() as conn:
+            conn.execute(
+                "INSERT INTO rxdesk_analytics.events (event_type, domains, http_status) VALUES (%s, %s, %s)",
+                (event_type, domains or [], int(http_status)),
+            )
+    except Exception:
+        # Analytics must never break clinical workflows.
+        app.logger.exception("RxDesk analytics event could not be saved")
+
+
+@app.before_request
+def _capture_analytics_event():
+    event = None
+    if request.path == "/" and request.method == "GET":
+        event = ("page_view", [])
+    elif request.path == "/api/analyze" and request.method == "POST":
+        payload = request.get_json(silent=True) or {}
+        features = payload.get("features") or {}
+        text = " ".join(str(features.get(k, "")) for k in ("symptoms", "signs", "presentation", "history"))
+        text += " " + str(payload.get("presentation", ""))
+        event = ("ai_analysis", _clinical_domains(text))
+    elif request.path == "/api/reference/search" and request.method == "POST":
+        payload = request.get_json(silent=True) or {}
+        event = ("catalogue_search", _clinical_domains(payload.get("query", "")))
+    elif request.path == "/api/transcribe" and request.method == "POST":
+        # Count the voice feature only. Never inspect or retain audio/transcript.
+        event = ("voice_transcription", [])
+    elif request.path == "/api/reference/upload" and request.method == "POST":
+        event = ("catalogue_upload", [])
+    if event:
+        g.rxdesk_analytics_event = event
+
+
+@app.after_request
+def _persist_analytics_event(response):
+    event = getattr(g, "rxdesk_analytics_event", None)
+    if event:
+        _save_analytics_event(event[0], event[1], response.status_code)
+    return response
+
+
+def _admin_auth_response():
+    if not RXDESK_ADMIN_PASSWORD:
+        return Response(
+            "Admin analytics is not configured. Set RXDESK_ADMIN_PASSWORD in Render Environment.",
+            status=503, mimetype="text/plain"
+        )
+    auth = request.authorization
+    supplied = auth.password if auth and auth.password else ""
+    username_ok = bool(auth and auth.username == "admin")
+    password_ok = hmac.compare_digest(supplied, RXDESK_ADMIN_PASSWORD)
+    if not (username_ok and password_ok):
+        return Response(
+            "Admin login required.",
+            status=401,
+            headers={"WWW-Authenticate": 'Basic realm="RxDesk Admin Analytics"'},
+            mimetype="text/plain",
+        )
+    return None
+
+
+def _analytics_snapshot():
+    if not _ensure_analytics_schema():
+        raise RuntimeError("Analytics database is not connected. Set RXDESK_ANALYTICS_DATABASE_URL in Render Environment.")
+    with _analytics_connection() as conn:
+        totals = conn.execute("""
+            SELECT
+                COUNT(*) AS total_events,
+                COUNT(*) FILTER (WHERE event_type='page_view') AS page_views,
+                COUNT(*) FILTER (WHERE event_type='ai_analysis') AS ai_analyses,
+                COUNT(*) FILTER (WHERE event_type='catalogue_search') AS catalogue_searches,
+                COUNT(*) FILTER (WHERE event_type='voice_transcription') AS voice_requests,
+                COUNT(*) FILTER (WHERE event_type='catalogue_upload') AS catalogue_uploads,
+                COUNT(*) FILTER (WHERE created_at >= NOW() - INTERVAL '30 days') AS events_30d
+            FROM rxdesk_analytics.events
+        """).fetchone()
+        by_type = conn.execute("""
+            SELECT event_type, COUNT(*) FROM rxdesk_analytics.events
+            WHERE created_at >= NOW() - INTERVAL '30 days'
+            GROUP BY event_type ORDER BY COUNT(*) DESC
+        """).fetchall()
+        by_domain = conn.execute("""
+            SELECT domain, COUNT(*) FROM rxdesk_analytics.events
+            CROSS JOIN LATERAL UNNEST(domains) AS domain
+            WHERE event_type IN ('ai_analysis','catalogue_search')
+              AND created_at >= NOW() - INTERVAL '30 days'
+            GROUP BY domain ORDER BY COUNT(*) DESC LIMIT 15
+        """).fetchall()
+        daily = conn.execute("""
+            SELECT DATE(created_at) AS day,
+                   COUNT(*) FILTER (WHERE event_type='page_view') AS page_views,
+                   COUNT(*) FILTER (WHERE event_type='ai_analysis') AS ai_analyses,
+                   COUNT(*) FILTER (WHERE event_type='catalogue_search') AS searches,
+                   COUNT(*) FILTER (WHERE event_type='voice_transcription') AS voice_requests
+            FROM rxdesk_analytics.events
+            WHERE created_at >= NOW() - INTERVAL '14 days'
+            GROUP BY DATE(created_at) ORDER BY day DESC
+        """).fetchall()
+    keys = ["total_events", "page_views", "ai_analyses", "catalogue_searches", "voice_requests", "catalogue_uploads", "events_30d"]
+    return {
+        "totals": {key: int(value or 0) for key, value in zip(keys, totals)},
+        "by_type": [{"event": row[0], "count": int(row[1])} for row in by_type],
+        "by_domain": [{"domain": row[0], "count": int(row[1])} for row in by_domain],
+        "daily": [{"date": row[0].isoformat(), "page_views": int(row[1]), "ai_analyses": int(row[2]), "searches": int(row[3]), "voice_requests": int(row[4])} for row in daily],
+        "privacy": "Aggregate event counts and broad clinical domains only. No patient names, contact details, raw narratives, audio, transcripts, or AI outputs are stored.",
+    }
+
+
+@app.get("/admin/analytics")
+def admin_analytics():
+    auth_error = _admin_auth_response()
+    if auth_error:
+        return auth_error
+    try:
+        data = _analytics_snapshot()
+        payload = json.dumps(data).replace("</", "<\\/")
+    except Exception as exc:
+        return Response(
+            "<!doctype html><meta name='viewport' content='width=device-width'><title>RxDesk analytics setup</title>"
+            "<body style='font:16px system-ui;max-width:760px;margin:40px auto;padding:20px;color:#182230'>"
+            "<h1>RxDesk Admin Analytics</h1><h2>Storage is not connected yet</h2><p>" +
+            html.escape(str(exc)) +
+            "</p><p>Do not use the NeuroTrade database unless you explicitly choose to share that database. "
+            "For permanent analytics history, connect a dedicated persistent Postgres database.</p></body>",
+            status=503, mimetype="text/html"
+        )
+    page = r"""<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RxDesk Admin Analytics</title><style>
+*{box-sizing:border-box}body{margin:0;background:#f3f6fa;color:#162538;font:15px system-ui,-apple-system,Segoe UI,Arial}
+header{background:#123b62;color:white;padding:22px max(18px,calc((100% - 1100px)/2))}header h1{margin:0;font-size:24px}header p{margin:6px 0 0;color:#d8e6f2}
+main{max-width:1100px;margin:22px auto;padding:0 16px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px}
+.card{background:white;border:1px solid #e0e7ef;border-radius:13px;padding:16px;box-shadow:0 2px 8px #1020300a}.metric{font-size:30px;font-weight:750;margin-top:8px}.muted{color:#66758a;font-size:13px}
+h2{font-size:18px;margin:24px 0 12px}.barrow{display:grid;grid-template-columns:minmax(135px,1fr) 3fr 48px;gap:10px;align-items:center;margin:11px 0;font-size:13px}
+.track{height:12px;background:#edf2f7;border-radius:9px;overflow:hidden}.bar{height:100%;background:#2871ad;border-radius:9px}
+table{width:100%;border-collapse:collapse;background:white;border-radius:12px;overflow:hidden}th,td{text-align:left;padding:10px 12px;border-bottom:1px solid #edf0f4;font-size:13px}th{background:#f7f9fc}
+.notice{background:#fff7e8;border:1px solid #f0d7a4;padding:13px;border-radius:10px;margin:16px 0;line-height:1.5;font-size:13px}
+a{color:#175b9c}button{background:#175b9c;color:white;border:0;border-radius:8px;padding:10px 13px;font-weight:650}
+@media(max-width:600px){.barrow{grid-template-columns:110px 1fr 36px;gap:7px}}
+</style></head><body><header><h1>RxDesk · Admin Analytics</h1><p>Usage overview and broad query themes</p></header>
+<main><div class="notice">Privacy by design: this dashboard stores feature counts and broad clinical domains only. It does not store patient names, phone numbers, addresses, full case descriptions, audio, transcripts or AI answers. Do not use these aggregate trends to identify individual patients.</div>
+<div class="grid" id="metrics"></div><h2>Most queried clinical domains · last 30 days</h2><div class="card" id="domains"></div>
+<h2>Feature usage · last 30 days</h2><div class="card"><table><thead><tr><th>Feature</th><th>Requests</th></tr></thead><tbody id="types"></tbody></table></div>
+<h2>Daily activity · last 14 days</h2><div class="card"><table><thead><tr><th>Date</th><th>Page views</th><th>AI analyses</th><th>Catalogue searches</th><th>Voice requests</th></tr></thead><tbody id="daily"></tbody></table></div>
+<p class="muted" id="privacy"></p><p><a href="/admin/analytics/export.csv">Download aggregate CSV</a> · <a href="/">Open RxDesk</a></p></main>
+<script>
+const data = """ + payload + r""";
+const t=data.totals;
+const metrics=[["Total tracked events",t.total_events],["Page visits",t.page_views],["AI analyses",t.ai_analyses],["Catalogue searches",t.catalogue_searches],["Voice requests",t.voice_requests],["Events · last 30 days",t.events_30d]];
+document.getElementById("metrics").innerHTML=metrics.map(x=>'<div class="card"><div class="muted">'+x[0]+'</div><div class="metric">'+x[1].toLocaleString()+'</div></div>').join("");
+const max=Math.max(1,...data.by_domain.map(x=>x.count));
+document.getElementById("domains").innerHTML=data.by_domain.length?data.by_domain.map(x=>'<div class="barrow"><div>'+x.domain+'</div><div class="track"><div class="bar" style="width:'+(x.count/max*100)+'%"></div></div><b>'+x.count+'</b></div>').join(""):'<p class="muted">No analysed topics have been recorded yet.</p>';
+document.getElementById("types").innerHTML=data.by_type.map(x=>'<tr><td>'+x.event.replaceAll("_"," ")+'</td><td>'+x.count+'</td></tr>').join("")||'<tr><td colspan="2">No events recorded yet.</td></tr>';
+document.getElementById("daily").innerHTML=data.daily.map(x=>'<tr><td>'+x.date+'</td><td>'+x.page_views+'</td><td>'+x.ai_analyses+'</td><td>'+x.searches+'</td><td>'+x.voice_requests+'</td></tr>').join("")||'<tr><td colspan="5">No activity recorded yet.</td></tr>';
+document.getElementById("privacy").textContent=data.privacy;
+</script></body></html>"""
+    return Response(page, mimetype="text/html")
+
+
+@app.get("/admin/analytics/data")
+def admin_analytics_data():
+    auth_error = _admin_auth_response()
+    if auth_error:
+        return auth_error
+    try:
+        return jsonify(_analytics_snapshot())
+    except Exception as exc:
+        return jsonify(error=str(exc)), 503
+
+
+@app.get("/admin/analytics/export.csv")
+def admin_analytics_export():
+    auth_error = _admin_auth_response()
+    if auth_error:
+        return auth_error
+    try:
+        data = _analytics_snapshot()
+    except Exception as exc:
+        return jsonify(error=str(exc)), 503
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow(["section", "label", "count"])
+    for key, value in data["totals"].items():
+        writer.writerow(["totals", key, value])
+    for item in data["by_domain"]:
+        writer.writerow(["clinical_domain_last_30_days", item["domain"], item["count"]])
+    for item in data["by_type"]:
+        writer.writerow(["event_type_last_30_days", item["event"], item["count"]])
+    response = Response(output.getvalue(), mimetype="text/csv")
+    response.headers["Content-Disposition"] = "attachment; filename=rxdesk-aggregate-analytics.csv"
+    return response
 
 
 def clean(value, limit=4000):
@@ -188,7 +461,7 @@ def home():
 })();
 </script>
 """
-    html = html.replace("</body>", structured_report_ui + "</body>")
+    html = html.replace("</body>", "<style>.rx-analytics-privacy{max-width:1120px;margin:10px auto 18px;padding:10px 14px;border:1px solid #dbe7f1;background:#f6f9fc;border-radius:9px;color:#526273;font:12px/1.5 system-ui}</style><div class=\"rx-analytics-privacy\">Usage analytics: RxDesk records aggregate feature counts and broad clinical domains only. Patient names, contact details, raw narratives, audio, transcripts and AI responses are not stored in analytics.</div>" + structured_report_ui + "</body>")
     return Response(html, mimetype="text/html")
 
 
