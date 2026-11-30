@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RxDesk — Prescription Writer</title>
+<style>
+:root{font-family:Inter,system-ui,Arial,sans-serif;color:#182230;background:#f4f6fa}*{box-sizing:border-box}body{margin:0}.top{background:#123b62;color:white;padding:20px max(18px,calc((100% - 1100px)/2))}.top h1{margin:0;font-size:24px}.top p{margin:5px 0 0;color:#d7e7f6}.wrap{max-width:1100px;margin:22px auto;padding:0 16px}.panel{background:white;border:1px solid #e1e7ef;border-radius:14px;padding:18px;margin:14px 0;box-shadow:0 2px 10px #10203008}.panel h2{font-size:18px;margin:0 0 14px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px}label{display:block;font-size:13px;font-weight:650;color:#455468}input,select,textarea{width:100%;margin-top:6px;padding:10px;border:1px solid #cbd5e1;border-radius:8px;font:inherit;background:white}textarea{min-height:90px;resize:vertical}.wide{grid-column:1/-1}.btn{border:0;border-radius:8px;padding:10px 14px;background:#145b91;color:white;font-weight:650;cursor:pointer}.btn.alt{background:#e8eef5;color:#193b5a}.btn.red{background:#a93232}.actions{display:flex;flex-wrap:wrap;gap:9px;align-items:center}.hint{font-size:12px;color:#64748b}.status{font-size:13px;margin-left:8px}.medrow{display:grid;grid-template-columns:2fr 1fr 1fr 1fr 1fr;gap:8px;margin:10px 0}@media(max-width:700px){.medrow{grid-template-columns:1fr 1fr}.medrow label:first-child{grid-column:1/-1}}.alert{background:#fff4e5;border:1px solid #f3d19c;padding:12px;border-radius:8px;margin-top:12px}.printonly{display:none}@media print{body{background:white}.top,.noprint{display:none!important}.wrap{max-width:none;margin:0;padding:0}.panel{box-shadow:none;border:0;padding:5px;margin:4px 0}.printonly{display:block}input,textarea,select{border:0;padding:2px;margin:0}.panel h2{margin-bottom:5px}.medrow{break-inside:avoid}}
+</style></head>
+<body>
+<header class="top"><h1>RxDesk · Prescription Writer</h1><p>Voice-assisted clinical documentation · clinician remains in control</p></header>
+<main class="wrap">
+<section class="panel">
+<h2>Patient details</h2><div class="grid">
+<label>Patient name<input id="pname" autocomplete="off"></label><label>Age<input id="age" type="number" min="0"></label><label>Sex<select id="sex"><option value="">Select</option><option>Female</option><option>Male</option><option>Other</option></select></label><label>Mobile<input id="mobile" inputmode="tel"></label><label class="wide">Address<textarea id="address" rows="2"></textarea></label>
+</div></section>
+<section class="panel">
+<h2>Patient presentation · multilingual voice input</h2>
+<div class="grid"><label>Recognition language<select id="lang">
+<option value="en-IN">English (India)</option><option value="hi-IN">Hindi</option><option value="mr-IN">Marathi</option><option value="bn-IN">Bengali</option><option value="ta-IN">Tamil</option><option value="te-IN">Telugu</option><option value="gu-IN">Gujarati</option><option value="kn-IN">Kannada</option><option value="ml-IN">Malayalam</option><option value="pa-IN">Punjabi</option><option value="ur-IN">Urdu</option>
+</select></label><div class="wide actions noprint"><button class="btn" id="mic">🎙 Start recording</button><button class="btn red" id="stop" disabled>Stop</button><button class="btn alt" id="clear">Clear transcript</button><span class="status" id="status">Microphone is off</span></div>
+<label class="wide">Transcript / patient’s own words<textarea id="transcript" rows="5" placeholder="Press Start recording or type the patient's presentation here…"></textarea></label></div>
+<p class="hint">Requires microphone permission and browser Web Speech API support. Availability and language accuracy vary. Verify the transcript carefully, especially negations, drug names, allergies and numbers. Browser speech recognition may process audio through its own provider; audio is not sent to this Flask server by this interface.</p>
+</section>
+<section class="panel">
+<h2>Clinician assessment</h2><div class="grid">
+<label class="wide">History of present illness<textarea id="hpi"></textarea></label><label class="wide">Relevant past history / allergies<textarea id="history"></textarea></label><label>BP<input id="bp" placeholder="e.g. 120/80 mmHg"></label><label>Pulse<input id="pulse" placeholder="bpm"></label><label>Temperature<input id="temp" placeholder="°C"></label><label>SpO₂<input id="spo2" placeholder="%"></label><label class="wide">Examination findings<textarea id="exam"></textarea></label><label class="wide">Working diagnosis (doctor-entered)<textarea id="diagnosis"></textarea></label><label class="wide">Investigations / plan<textarea id="investigations"></textarea></label>
+</div><div class="actions noprint" style="margin-top:12px"><button class="btn alt" id="review">Review presentation for safety prompts</button></div><div id="reviewout" aria-live="polite"></div></section>
+<section class="panel">
+<h2>Medication plan · entered and verified by prescriber</h2><div id="meds"></div><div class="actions noprint"><button class="btn alt" id="addmed">＋ Add medicine</button></div><label class="wide" style="margin-top:14px">Advice / follow-up<textarea id="advice"></textarea></label>
+</section>
+<section class="panel">
+<h2>Prescription preview</h2><p class="hint">Review every field before printing or signing.</p><div class="actions noprint"><button class="btn" onclick="window.print()">Print / Save as PDF</button><button class="btn alt" id="reset">Reset form</button></div>
+<div class="printonly"><strong>RxDesk — Clinical prescription</strong></div>
+</section>
+<footer class="panel hint">Prototype only. Not a validated diagnostic model, medical device, or prescribing engine. No automated diagnosis or medicine selection is performed. The treating clinician must examine the patient, confirm the diagnosis, check allergies, interactions, contraindications and current local guidance, then sign. Do not enter real patient information until privacy, security, consent and institutional governance reviews are complete.</footer>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+let recognition=null, listening=false;
+const SpeechRecognition=window.SpeechRecognition||window.webkitSpeechRecognition;
+function setStatus(t){$('status').textContent=t}
+if(SpeechRecognition){recognition=new SpeechRecognition();recognition.continuous=true;recognition.interimResults=true;recognition.onresult=e=>{let final='';let interim='';for(let i=e.resultIndex;i<e.results.length;i++){const s=e.results[i][0].transcript;if(e.results[i].isFinal)final+=s+' ';else interim+=s;}if(final)$('transcript').value+=final;$('transcript').dataset.interim=interim;};recognition.onerror=e=>{setStatus('Recognition error: '+e.error);stopMic()};recognition.onend=()=>{if(listening){try{recognition.start()}catch(_){stopMic()}}};}else{$('mic').disabled=true;setStatus('Speech recognition is not supported in this browser. Please type the presentation.')}
+function stopMic(){listening=false;if(recognition){try{recognition.stop()}catch(_){}}$('mic').disabled=false;$('stop').disabled=true;setStatus('Microphone is off')}
+$('mic').onclick=()=>{if(!recognition){setStatus('Not supported — please type.');return}recognition.lang=$('lang').value;try{listening=true;recognition.start();$('mic').disabled=true;$('stop').disabled=false;setStatus('Listening… speak naturally')}catch(e){setStatus('Could not start microphone: '+e.message);stopMic()}};
+$('stop').onclick=stopMic;$('lang').onchange=()=>{if(listening){stopMic();setStatus('Language changed. Press Start recording again.')}};
+$('clear').onclick=()=>{$('transcript').value='';$('transcript').dataset.interim='';setStatus('Transcript cleared')};
+$('review').onclick=()=>{const t=$('transcript').value.toLowerCase();const prompts=[];const checks=[['chest pain','Chest pain mentioned: assess urgently in clinical context.'],['breathlessness','Breathlessness mentioned: assess severity, oxygenation and urgency.'],['one sided weakness','Possible focal neurological deficit: urgent stroke assessment if sudden.'],['slurred speech','Speech change mentioned: urgent assessment if acute.'],['fainting','Fainting mentioned: assess ABCs, vitals, ECG and cause.'],['pregnant','Pregnancy mentioned: verify pregnancy status and medication safety.'],['allergy','Allergy mentioned: document the exact substance and reaction.'],['suicid','Possible self-harm risk term: perform immediate appropriate safety assessment.']];checks.forEach(([k,v])=>{if(t.includes(k))prompts.push(v)});$('reviewout').innerHTML=prompts.length?'<div class="alert"><strong>Review prompts — not diagnoses</strong><ul>'+prompts.map(x=>'<li>'+x+'</li>').join('')+'</ul>Confirm directly with the patient. This simple keyword check can miss urgent conditions.</div>':'<p class="hint">No configured keyword prompts found. This does not rule out an emergency or disease.</p>'};
+function addMed(){const d=document.createElement('div');d.className='medrow';d.innerHTML='<label>Medicine<input placeholder="Name"></label><label>Strength<input placeholder="e.g. 500 mg"></label><label>Dose<input placeholder="e.g. 1 tablet"></label><label>Route / frequency<input placeholder="e.g. oral, BD"></label><label>Duration<input placeholder="e.g. 5 days"></label>'; $('meds').appendChild(d)}
+$('addmed').onclick=addMed;addMed();
+$('reset').onclick=()=>{if(confirm('Clear all entered fields?')){document.querySelectorAll('input,textarea').forEach(x=>x.value='');$('sex').value='';$('reviewout').innerHTML='';$('meds').innerHTML='';addMed();stopMic()}};
+</script></body></html>
