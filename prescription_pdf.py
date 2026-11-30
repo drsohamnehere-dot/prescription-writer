@@ -21,7 +21,10 @@ def find_field(fields, terms):
             labels = [str(item.get(k) or "") for k in ("label", "id", "name", "placeholder")]
             labels = [re.sub(r"[^a-z0-9]+", " ", x.lower()).strip() for x in labels]
             value = str(item.get("value") or "").strip()
-            if value and any(wanted == key or wanted in key for key in labels if key):
+            field_type = str(item.get("type") or "").lower()
+            if field_type in ("checkbox", "radio", "file", "button", "submit"):
+                continue
+            if value and any(wanted == key or re.search(r"(?<![a-z0-9])" + re.escape(wanted) + r"(?![a-z0-9])", key) for key in labels if key):
                 return value[:1200]
     return ""
 
@@ -87,7 +90,7 @@ def build_short_prescription_pdf(payload):
     def add_section(story, title, text, limit=650):
         text = plain(text, limit)
         if text:
-            story.extend([Paragraph(escape(title.upper()), styles["RxSection"]), p(text)])
+            story.extend([p(title.upper(), "RxSection"), p(text)])
 
     patient = {
         "name": find_field(fields, ["patient name", "name of patient"]),
@@ -122,7 +125,7 @@ def build_short_prescription_pdf(payload):
     safety = get_section(analysis, 11, 250)
     advice = find_field(fields, ["prognosis advice", "advice", "follow up", "follow-up", "plan"]) or get_section(analysis, 7, 300)
 
-    story = [Paragraph("RxDesk", styles["RxTitle"]), Paragraph("CLINICAL PRESCRIPTION  |  CLINICIAN-REVIEWED DOCUMENT", styles["RxSub"]), Spacer(1, 4)]
+    story = [p("RxDesk", "RxTitle"), p("CLINICAL PRESCRIPTION  |  CLINICIAN-REVIEWED DOCUMENT", "RxSub"), Spacer(1, 4)]
     patient_data = [
         [p("DOCTOR", "RxHead"), p(doctor or "________________________", "RxTiny"), p("REG. NO.", "RxHead"), p(reg_no or "________________", "RxTiny")],
         [p("PATIENT", "RxHead"), p(patient["name"] or "________________________", "RxTiny"), p("DATE", "RxHead"), p(patient["date"], "RxTiny")],
@@ -142,7 +145,7 @@ def build_short_prescription_pdf(payload):
 
     shown_vitals = [[p(k.upper(), "RxHead"), p(v, "RxTiny")] for k, v in vitals if v]
     if shown_vitals:
-        story.append(Paragraph("VITALS", styles["RxSection"]))
+        story.append(p("VITALS", "RxSection"))
         vt = Table(shown_vitals, colWidths=[20*mm, 34*mm], hAlign="LEFT")
         vt.setStyle(TableStyle([("BOX", (0,0), (-1,-1), .4, colors.HexColor("#D8E2EA")), ("INNERGRID", (0,0), (-1,-1), .3, colors.HexColor("#E3EAF0")), ("VALIGN", (0,0), (-1,-1), "MIDDLE"), ("LEFTPADDING", (0,0), (-1,-1), 4), ("RIGHTPADDING", (0,0), (-1,-1), 4), ("TOPPADDING", (0,0), (-1,-1), 2), ("BOTTOMPADDING", (0,0), (-1,-1), 2)]))
         story.append(vt)
@@ -178,7 +181,7 @@ def build_short_prescription_pdf(payload):
 
     story.append(Spacer(1, 5))
     warning = "AI-generated suggestions are not a confirmed diagnosis or prescription. Verify patient identity, allergies, current medicines, age/weight, pregnancy status where relevant, comorbidities, investigations, drug choice and dose. Clinician must review, edit and sign."
-    story.append(Paragraph(escape(warning), styles["RxWarn"]))
+    story.append(p(warning, "RxWarn"))
     story.append(Spacer(1, 9))
     signature = Table([[p("Consulting doctor signature: ______________________________", "RxTiny"), p("Date: ______________", "RxTiny")], [p("Patient / attendant: _______________________________________", "RxTiny"), p("Reg. No.: ___________", "RxTiny")]], colWidths=[112*mm, 58*mm])
     signature.setStyle(TableStyle([("LINEABOVE", (0,0), (-1,-1), .4, colors.HexColor("#D8E2EA")), ("TOPPADDING", (0,0), (-1,-1), 6)]))
@@ -188,7 +191,7 @@ def build_short_prescription_pdf(payload):
         canvas.saveState()
         canvas.setStrokeColor(colors.HexColor("#D9E3EA"))
         canvas.line(20*mm, 14*mm, A4[0]-20*mm, 14*mm)
-        canvas.setFont(font, 6.5)
+        canvas.setFont("Helvetica", 6.5)
         canvas.setFillColor(colors.HexColor("#667085"))
         canvas.drawString(20*mm, 9*mm, "RxDesk | Confidential clinical document")
         canvas.drawRightString(A4[0]-20*mm, 9*mm, "Page %s" % doc.page)

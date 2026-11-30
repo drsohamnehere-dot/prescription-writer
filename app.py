@@ -1026,8 +1026,8 @@ def home():
  }
  function getFields(){
   return Array.from(document.querySelectorAll("input,textarea,select"))
-   .filter(function(el){return el.id!=="aiOutput"&&!["file","password","hidden","submit","button"].includes((el.type||"").toLowerCase())&&!el.disabled;})
-   .map(function(el){return {label:labelFor(el),id:el.id||"",name:el.name||"",placeholder:el.getAttribute("placeholder")||"",value:cleanText(el.value)};})
+   .filter(function(el){return el.id!=="aiOutput"&&!["file","password","hidden","submit","button","checkbox","radio"].includes((el.type||"").toLowerCase())&&!el.disabled;})
+   .map(function(el){return {label:labelFor(el),id:el.id||"",name:el.name||"",placeholder:el.getAttribute("placeholder")||"",type:el.type||el.tagName.toLowerCase(),value:cleanText(el.value)};})
    .filter(function(x){return x.value&&x.value.length<2000;});
  }
  function getMedicines(){
