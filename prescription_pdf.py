@@ -108,7 +108,7 @@ def build_short_prescription_pdf(payload):
     if not problem:
         problem = get_section(analysis, 2) or get_section(analysis, 3)
     signs = find_field(fields, ["clinical signs", "signs", "examination findings", "examination"])
-    diagnosis = find_field(fields, ["working diagnosis", "provisional diagnosis", "diagnosis", "clinical impression"]) or get_section(analysis, 3) or get_section(analysis, 4)
+    diagnosis = find_field(fields, ["working diagnosis", "provisional diagnosis", "diagnosis", "clinical impression"])
     differentials = get_section(analysis, 4, 550)
     investigations = find_field(fields, ["investigations suggested", "investigations", "tests advised"]) or get_section(analysis, 8, 550)
     treatment_notes = get_section(analysis, 9, 600)
@@ -143,7 +143,7 @@ def build_short_prescription_pdf(payload):
 
     add_section(story, "Problem statement (C/O)", problem, 600)
     add_section(story, "Clinical signs / examination", signs, 350)
-    add_section(story, "Working diagnosis / impression", diagnosis, 400)
+    add_section(story, "Clinician-entered diagnosis / impression", diagnosis, 400)
     add_section(story, "Differential diagnosis", differentials, 500)
     add_section(story, "Investigations suggested", investigations, 500)
 

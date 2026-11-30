@@ -546,7 +546,7 @@ def home():
 </style>
 <script>
 (function(){
- function cleanText(v){return String(v||"").replace(/\\s+/g," ").trim();}
+ function cleanText(v){return String(v||"").replace(/\s+/g," ").trim();}
  function labelFor(el){
   var out=[];
   if(el.id){var l=document.querySelector('label[for="'+CSS.escape(el.id)+'"]');if(l)out.push(l.innerText);}
