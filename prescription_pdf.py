@@ -58,17 +58,11 @@ def build_short_prescription_pdf(payload):
     medicines = payload.get("medicationRows") if isinstance(payload.get("medicationRows"), list) else []
     output = io.BytesIO()
 
-    font, bold = "Helvetica", "Helvetica-Bold"
-    shaper = None
-    try:
-        # HarfBuzz + bundled Noto Sans Devanagari fixes square glyphs and
-        # positions Devanagari vowel signs correctly in generated PDFs.
-        shaper = Shaper()
-        shaped_styles = shaper.styles()
-        font = shaped_styles["body"].fontName
-        bold = shaped_styles["heading"].fontName
-    except Exception:
-        shaper = None
+    # Do not silently fall back to Helvetica for Devanagari text.
+    shaper = Shaper()
+    shaped_styles = shaper.styles()
+    font = shaped_styles["body"].fontName
+    bold = shaped_styles["heading"].fontName
 
     styles = getSampleStyleSheet()
     styles.add(ParagraphStyle(name="RxTitle", parent=styles["Title"], fontName=bold, fontSize=16, leading=19, textColor=colors.HexColor("#164B63"), alignment=0, spaceAfter=2))
@@ -81,11 +75,11 @@ def build_short_prescription_pdf(payload):
 
     def p(value, style="RxBody"):
         source = plain(value, 1400)
-        if shaper is not None:
-            safe = shaper.markup(source, linebreaks=True)
-        else:
-            safe = escape(source).replace("\\n", "<br/>")
-        return Paragraph(safe or "-", styles[style])
+        missing = shaper.missing_glyphs(source)
+        if missing:
+            codes = ", ".join("U+%04X" % ord(ch) for ch in sorted(missing)[:8])
+            raise ValueError("Unsupported PDF characters (%s). Current font supports English and Devanagari; add a suitable font for the other script." % codes)
+        return shaper.paragraph(source, styles[style])
 
     def add_section(story, title, text, limit=650):
         text = plain(text, limit)
@@ -121,6 +115,7 @@ def build_short_prescription_pdf(payload):
     differentials = get_section(analysis, 4, 550)
     investigations = find_field(fields, ["investigations suggested", "investigations", "tests advised"]) or get_section(analysis, 8, 550)
     treatment_notes = get_section(analysis, 9, 600)
+    dose_calculation_notes = plain(payload.get("doseCalculationNotes", ""), 1800)
     triage = get_section(analysis, 1, 300)
     safety = get_section(analysis, 11, 250)
     advice = find_field(fields, ["prognosis advice", "advice", "follow up", "follow-up", "plan"]) or get_section(analysis, 7, 300)
@@ -156,7 +151,7 @@ def build_short_prescription_pdf(payload):
     add_section(story, "Differential diagnosis", differentials, 500)
     add_section(story, "Investigations suggested", investigations, 500)
 
-    story.append(Paragraph("PRESCRIPTION / TREATMENT", styles["RxSection"]))
+    story.append(p("PRESCRIPTION / TREATMENT", "RxSection"))
     med_data = [[p("DRUG / INTERVENTION", "RxHead"), p("DOSE / DETAIL", "RxHead"), p("ROUTE", "RxHead"), p("FREQUENCY / DURATION", "RxHead"), p("INSTRUCTIONS", "RxHead")]]
     for row in medicines[:8]:
         if not isinstance(row, dict):
@@ -175,6 +170,7 @@ def build_short_prescription_pdf(payload):
     mt = Table(med_data, colWidths=[38*mm, 26*mm, 17*mm, 44*mm, 45*mm], repeatRows=1)
     mt.setStyle(TableStyle([("BACKGROUND", (0,0), (-1,0), colors.HexColor("#EAF2F5")), ("BOX", (0,0), (-1,-1), .5, colors.HexColor("#D4DEE6")), ("INNERGRID", (0,0), (-1,-1), .3, colors.HexColor("#E0E7ED")), ("VALIGN", (0,0), (-1,-1), "TOP"), ("LEFTPADDING", (0,0), (-1,-1), 3), ("RIGHTPADDING", (0,0), (-1,-1), 3), ("TOPPADDING", (0,0), (-1,-1), 3), ("BOTTOMPADDING", (0,0), (-1,-1), 3)]))
     story.extend([mt, Spacer(1, 2)])
+    add_section(story, "Dose calculation record — clinician verified", dose_calculation_notes, 1100)
     add_section(story, "Treatment discussion - clinician review only", treatment_notes, 400)
     add_section(story, "Advice / follow-up", advice, 300)
     add_section(story, "Triage / safety notes", " ".join(x for x in (triage, safety) if x), 380)
