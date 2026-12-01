@@ -1002,6 +1002,225 @@ def home():
 })();
 </script>
 """
+    dose_calculator_ui = r"""
+<style>
+#rxDosePanel{margin:18px 0;padding:16px;border:1px solid #cddbe8;border-radius:13px;background:#fbfdff;color:#1d2939}
+#rxDosePanel h3{margin:0 0 5px;color:#164b63;font:750 16px system-ui}
+#rxDosePanel .rxDoseNote{margin:0 0 12px;color:#526273;font:12px/1.5 system-ui}
+#rxDosePanel .rxDoseGrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+#rxDosePanel .rxDoseField{display:flex;min-width:0;flex-direction:column;gap:5px}
+#rxDosePanel label{font:650 12px/1.35 system-ui;color:#344054}
+#rxDosePanel input,#rxDosePanel select{width:100%;box-sizing:border-box;padding:9px 10px;border:1px solid #cbd5e1;border-radius:8px;background:#fff;color:#172b3c;font:13px system-ui}
+#rxDosePanel .rxDoseWide,#rxDosePanel .rxDoseHeading{grid-column:1/-1}
+#rxDosePanel .rxDoseHeading{margin:8px 0 0;padding-top:9px;border-top:1px solid #e3eaf0;color:#176b68;font:750 12px system-ui}
+#rxDosePanel .rxDoseButtons{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+#rxDosePanel button{border:0;border-radius:8px;padding:10px 13px;font:700 13px system-ui;cursor:pointer}
+#rxDoseCalcBtn{background:#165e83;color:white}
+#rxDoseAddBtn{background:#176b68;color:white}
+#rxDoseAddBtn:disabled{opacity:.5;cursor:not-allowed}
+#rxDoseOutput,#rxIVOutput,#rxBSAOutput{margin-top:11px;padding:11px;border:1px solid #d7e2ec;border-radius:9px;background:#f3f8fc;font:12px/1.55 system-ui;white-space:pre-wrap}
+#rxDoseTable{width:100%;border-collapse:collapse;margin-top:12px;font:12px/1.4 system-ui}
+#rxDoseTable th,#rxDoseTable td{border:1px solid #dbe4ed;padding:7px;text-align:left;vertical-align:top}
+#rxDoseTable th{background:#edf3f7}
+#rxDoseTable button{padding:5px 8px;background:#fce8e8;color:#8a2424}
+#rxDosePanel .rxDoseConfirm{display:flex;flex-direction:row;align-items:flex-start;gap:8px;margin-top:10px;font:12px/1.45 system-ui;font-weight:500}
+#rxDosePanel .rxDoseConfirm input{width:auto;margin-top:2px}
+#rxDosePanel .rxDoseSafety{padding:9px 11px;border-left:3px solid #d97706;background:#fff8ed;color:#7c4210;border-radius:7px;font:11px/1.5 system-ui;margin-top:10px}
+#rxDosePanel .rxDoseSubCard{margin-top:12px;padding:12px;border:1px solid #e0e7ef;border-radius:10px;background:white}
+#rxDosePanel .rxDoseSubCard h4{margin:0 0 8px;font:700 13px system-ui;color:#164b63}
+@media(max-width:680px){#rxDosePanel .rxDoseGrid{grid-template-columns:1fr}#rxDosePanel .rxDoseWide,#rxDosePanel .rxDoseHeading{grid-column:auto}#rxDoseTable{display:block;overflow-x:auto}}
+</style>
+<script>
+(function(){
+ function byId(id){return document.getElementById(id);}
+ function val(id){var x=byId(id);return x?String(x.value||"").trim():"";}
+ function number(id){var s=val(id);if(!s)return null;var n=Number(s);return Number.isFinite(n)?n:null;}
+ function fmt(n){return Number(n).toFixed(2).replace(/\.?0+$/,"");}
+ function esc(s){return String(s||"").replace(/[&<>"']/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c];});}
+ function notes(line){window.rxDeskDoseNotes=window.rxDeskDoseNotes||[];window.rxDeskDoseNotes.push(line);}
+ function refreshMode(){
+  var mode=val("rxDoseBasis");
+  byId("rxDoseValueLabel").textContent=mode==="manual"?"Clinician-entered dose (mg per dose)":"Verified dose ("+(mode==="kgday"?"mg/kg/day":"mg/kg/dose")+")";
+  byId("rxDoseValue").placeholder=mode==="manual"?"e.g. 250 mg":"Enter dose from drug reference";
+  byId("rxDoseWeight").disabled=mode==="manual";
+ }
+ function calculateMedicine(){
+  var name=val("rxDoseMedicine"),weight=number("rxDoseWeight"),age=number("rxDoseAge");
+  var basis=val("rxDoseBasis"),doseValue=number("rxDoseValue"),frequency=number("rxDoseFrequency");
+  var maxPer=number("rxDoseMaxPer"),maxDay=number("rxDoseMaxDay");
+  if(!name)return {error:"Enter the medicine name."};
+  if(doseValue===null||doseValue<=0)return {error:"Enter the prescribed dose from a verified drug reference."};
+  if(!Number.isInteger(frequency)||frequency<1||frequency>24)return {error:"Doses per day must be a whole number from 1 to 24."};
+  if(basis!=="manual"&&!(weight>0&&weight<=500))return {error:"Enter a valid patient weight in kg."};
+  if(maxPer!==null&&maxPer<0||maxDay!==null&&maxDay<0)return {error:"Maximum dose values cannot be negative."};
+  var perDose,daily,formula;
+  if(basis==="kgdose"){
+   perDose=weight*doseValue;daily=perDose*frequency;
+   formula=fmt(weight)+" kg × "+fmt(doseValue)+" mg/kg/dose = "+fmt(perDose)+" mg per dose";
+  }else if(basis==="kgday"){
+   daily=weight*doseValue;perDose=daily/frequency;
+   formula=fmt(weight)+" kg × "+fmt(doseValue)+" mg/kg/day = "+fmt(daily)+" mg/day; ÷ "+frequency+" doses/day = "+fmt(perDose)+" mg per dose";
+  }else{
+   perDose=doseValue;daily=perDose*frequency;
+   formula=fmt(perDose)+" mg per dose × "+frequency+" doses/day = "+fmt(daily)+" mg/day (clinician-entered dose)";
+  }
+  var warnings=[];
+  if(maxPer!==null&&maxPer>0&&perDose>maxPer)warnings.push("Calculated dose exceeds the clinician-entered maximum per dose ("+fmt(maxPer)+" mg). Do not add it.");
+  if(maxDay!==null&&maxDay>0&&daily>maxDay)warnings.push("Calculated daily amount exceeds the clinician-entered maximum daily dose ("+fmt(maxDay)+" mg). Do not add it.");
+  if(age!==null&&age<18&&!(maxPer>0||maxDay>0))warnings.push("Paediatric safety check: enter the drug-specific maximum per dose or daily amount before adding.");
+  var cMg=number("rxDoseConcMg"),cMl=number("rxDoseConcMl"),tablet=number("rxDoseTabletMg");
+  var liquid=null,tablets=null;
+  if(cMg!==null||cMl!==null){
+   if(!(cMg>0&&cMl>0))warnings.push("For liquid conversion, enter both the concentration in mg and the corresponding volume in mL.");
+   else liquid=perDose/(cMg/cMl);
+  }
+  if(tablet!==null){
+   if(tablet<=0)warnings.push("Tablet strength must be greater than zero.");
+   else tablets=perDose/tablet;
+  }
+  var output=[
+   "Calculated amount: "+fmt(perDose)+" mg per dose",
+   "Total daily amount: "+fmt(daily)+" mg/day",
+   "Formula: "+formula
+  ];
+  if(liquid!==null)output.push("Liquid volume: "+fmt(liquid)+" mL per dose = "+fmt(perDose)+" mg ÷ ("+fmt(cMg)+" mg / "+fmt(cMl)+" mL)");
+  if(tablets!==null)output.push("Tablet amount: "+fmt(tablets)+" tablet(s) per dose = "+fmt(perDose)+" mg ÷ "+fmt(tablet)+" mg/tablet");
+  if(warnings.length)output.push("SAFETY CHECK:\n- "+warnings.join("\n- "));
+  byId("rxDoseOutput").textContent=output.join("\n");
+  byId("rxDoseAddBtn").disabled=warnings.length>0||!byId("rxDoseClinicianCheck").checked;
+  window.rxDeskLastDose={name:name,weight:weight,age:age,basis:basis,doseValue:doseValue,frequency:frequency,perDose:perDose,daily:daily,formula:formula,liquid:liquid,tablets:tablets,concMg:cMg,concMl:cMl,tabletMg:tablet,warnings:warnings};
+  return window.rxDeskLastDose;
+ }
+ function renderRows(){
+  var rows=window.rxDeskMedicationRows||[],table=byId("rxDoseTable");
+  if(!rows.length){table.innerHTML="<tbody><tr><td colspan='5'>No clinician-approved medicines added yet.</td></tr></tbody>";return;}
+  var html="<thead><tr><th>Medicine</th><th>Dose</th><th>Route</th><th>Frequency / duration</th><th>Action</th></tr></thead><tbody>";
+  rows.forEach(function(r,i){html+="<tr><td>"+esc(r.medicine)+"</td><td>"+esc(r.dose)+"</td><td>"+esc(r.route||"-")+"</td><td>"+esc(r.frequency||"-")+"</td><td><button type='button' data-rx-remove='"+i+"'>Remove</button></td></tr>";});
+  table.innerHTML=html+"</tbody>";
+ }
+ function calculateIV(){
+  var volume=number("rxIVVolume"),hours=number("rxIVHours"),drop=number("rxIVDrop");
+  if(!(volume>0&&hours>0)){byId("rxIVOutput").textContent="Enter positive fluid volume and infusion time.";return;}
+  var rate=volume/hours,output="Infusion rate: "+fmt(rate)+" mL/hour";
+  if(drop>0){var dpm=(volume*drop)/(hours*60);output+="\nDrip rate: "+fmt(dpm)+" drops/minute (rounded: "+Math.round(dpm)+")";}
+  output+="\nFormula: mL/hour = volume ÷ hours; drops/min = (mL × drop factor) ÷ minutes";
+  byId("rxIVOutput").textContent=output;notes(output);
+ }
+ function calculateBSA(){
+  var height=number("rxBSAHeight"),weight=number("rxBSAWeight"),dose=number("rxBSADose"),adult=number("rxBSAAdult");
+  if(!(height>0&&weight>0)){byId("rxBSAOutput").textContent="Enter positive height (cm) and weight (kg).";return;}
+  var bsa=Math.sqrt((height*weight)/3600),output="BSA: "+fmt(bsa)+" m² = √[(height cm × weight kg) / 3600]";
+  if(dose>0)output+="\nBSA-based amount: "+fmt(bsa*dose)+" mg ("+fmt(dose)+" mg/m² × "+fmt(bsa)+" m²)";
+  if(adult>0)output+="\nBSA-adjusted amount: "+fmt((bsa/1.73)*adult)+" mg = (BSA / 1.73) × adult dose";
+  byId("rxBSAOutput").textContent=output;notes(output);
+ }
+ function install(){
+  if(byId("rxDosePanel"))return;
+  var anchor=byId("rxStructuredReport")||byId("aiOutput");if(!anchor)return;
+  var panel=document.createElement("section");panel.id="rxDosePanel";
+  panel.innerHTML="<h3>Treatment & medication dose calculator</h3>"+
+   "<p class='rxDoseNote'>Enter the drug-specific prescribed dose from a trusted reference. RxDesk calculates the amount; it does not choose a medicine or decide the correct mg/kg dose.</p>"+
+   "<div class='rxDoseGrid'>"+
+   "<div class='rxDoseHeading'>A. Medicine dose calculation</div>"+
+   "<div class='rxDoseField'><label for='rxDoseMedicine'>Medicine name</label><input id='rxDoseMedicine' placeholder='Enter prescribed medicine'></div>"+
+   "<div class='rxDoseField'><label for='rxDoseRoute'>Route</label><select id='rxDoseRoute'><option value=''>Select route</option><option>Oral</option><option>IV</option><option>IM</option><option>SC</option><option>Topical</option><option>Inhaled</option><option>Other</option></select></div>"+
+   "<div class='rxDoseField'><label for='rxDoseWeight'>Patient weight (kg)</label><input id='rxDoseWeight' type='number' min='0.1' max='500' step='0.01' placeholder='kg'></div>"+
+   "<div class='rxDoseField'><label for='rxDoseAge'>Patient age (years)</label><input id='rxDoseAge' type='number' min='0' max='120' step='0.1' placeholder='years'></div>"+
+   "<div class='rxDoseField'><label for='rxDoseBasis'>Dose basis</label><select id='rxDoseBasis'><option value='kgdose'>mg/kg/dose</option><option value='kgday'>mg/kg/day</option><option value='manual'>Clinician-entered mg per dose</option></select></div>"+
+   "<div class='rxDoseField'><label id='rxDoseValueLabel' for='rxDoseValue'>Verified dose (mg/kg/dose)</label><input id='rxDoseValue' type='number' min='0.0001' step='0.0001' placeholder='Enter verified dose'></div>"+
+   "<div class='rxDoseField'><label for='rxDoseFrequency'>Doses per day</label><input id='rxDoseFrequency' type='number' min='1' max='24' step='1' value='2'></div>"+
+   "<div class='rxDoseField'><label for='rxDoseMaxPer'>Maximum dose per dose (mg)</label><input id='rxDoseMaxPer' type='number' min='0' step='0.01' placeholder='From drug reference'></div>"+
+   "<div class='rxDoseField'><label for='rxDoseMaxDay'>Maximum total dose per day (mg)</label><input id='rxDoseMaxDay' type='number' min='0' step='0.01' placeholder='From drug reference'></div>"+
+   "<div class='rxDoseHeading'>B. Available formulation — optional conversion</div>"+
+   "<div class='rxDoseField'><label for='rxDoseConcMg'>Liquid concentration (mg)</label><input id='rxDoseConcMg' type='number' min='0' step='0.01' placeholder='e.g. 100'></div>"+
+   "<div class='rxDoseField'><label for='rxDoseConcMl'>In how many mL?</label><input id='rxDoseConcMl' type='number' min='0' step='0.01' placeholder='e.g. 5'></div>"+
+   "<div class='rxDoseField'><label for='rxDoseTabletMg'>Tablet strength (mg/tablet)</label><input id='rxDoseTabletMg' type='number' min='0' step='0.01' placeholder='Optional'></div>"+
+   "<div class='rxDoseField'><label for='rxDoseDuration'>Duration (days)</label><input id='rxDoseDuration' type='number' min='0' step='1' placeholder='As prescribed'></div>"+
+   "<div class='rxDoseField rxDoseWide'><label for='rxDoseInstructions'>Instructions / quantity / timing</label><input id='rxDoseInstructions' placeholder='Enter clinician-verified instructions'></div>"+
+   "</div>"+
+   "<label class='rxDoseConfirm'><input type='checkbox' id='rxDoseClinicianCheck'><span>I independently verified the medicine, indication, dose, maximum, route, frequency, allergy status and patient-specific contraindications against a reliable drug reference.</span></label>"+
+   "<div class='rxDoseButtons'><button type='button' id='rxDoseCalcBtn'>Calculate dose</button><button type='button' id='rxDoseAddBtn' disabled>Add approved medicine to prescription</button></div>"+
+   "<div id='rxDoseOutput' role='status'>Enter the prescribed dose and patient weight, then calculate.</div>"+
+   "<div class='rxDoseSafety'>Safety: arithmetic support only, not a prescribing recommendation. For children, neonates, renal/hepatic impairment, pregnancy, high-alert drugs, narrow-therapeutic-index medicines, chemotherapy or IV medicines, use a drug-specific reference and independent verification. This calculator does not select, recommend or cap doses automatically.</div>"+
+   "<table id='rxDoseTable'><tbody><tr><td>No clinician-approved medicines added yet.</td></tr></tbody></table>"+
+   "<div class='rxDoseSubCard'><h4>C. IV fluid / drip-rate calculator</h4><div class='rxDoseGrid'>"+
+   "<div class='rxDoseField'><label for='rxIVVolume'>Volume (mL)</label><input id='rxIVVolume' type='number' min='0' step='0.1'></div>"+
+   "<div class='rxDoseField'><label for='rxIVHours'>Time (hours)</label><input id='rxIVHours' type='number' min='0' step='0.1'></div>"+
+   "<div class='rxDoseField'><label for='rxIVDrop'>Drop factor (drops/mL)</label><input id='rxIVDrop' type='number' min='0' step='1' placeholder='e.g. 20'></div>"+
+   "<div class='rxDoseField'><button type='button' id='rxIVCalcBtn'>Calculate IV rate</button></div></div><div id='rxIVOutput' role='status'></div></div>"+
+   "<div class='rxDoseSubCard'><h4>D. Body surface area (BSA) calculator</h4><div class='rxDoseGrid'>"+
+   "<div class='rxDoseField'><label for='rxBSAHeight'>Height (cm)</label><input id='rxBSAHeight' type='number' min='1' step='0.1'></div>"+
+   "<div class='rxDoseField'><label for='rxBSAWeight'>Weight (kg)</label><input id='rxBSAWeight' type='number' min='0.1' step='0.1'></div>"+
+   "<div class='rxDoseField'><label for='rxBSADose'>Prescribed dose (mg/m²), optional</label><input id='rxBSADose' type='number' min='0' step='0.01'></div>"+
+   "<div class='rxDoseField'><label for='rxBSAAdult'>Adult dose (mg), optional</label><input id='rxBSAAdult' type='number' min='0' step='0.01'></div>"+
+   "<div class='rxDoseField'><button type='button' id='rxBSACalcBtn'>Calculate BSA / amount</button></div></div><div id='rxBSAOutput' role='status'></div></div>"+
+   "<p class='rxDoseNote'>Formulas: dose = weight × prescribed mg/kg; for mg/kg/day, divide the daily total by doses/day; liquid mL = required mg ÷ (available mg / available mL); tablets = required mg ÷ strength per tablet; drops/min = (mL × drop factor) ÷ minutes; Mosteller BSA = √[(height cm × weight kg) / 3600]. Clark’s and Young’s rules are historical estimates and are not used. Loading and maintenance doses require drug-specific pharmacokinetic inputs and are not calculated here.</p>";
+
+  anchor.insertAdjacentElement("afterend",panel);
+  var candidates=Array.from(document.querySelectorAll("input,textarea,select"));
+  var weightField=candidates.find(function(x){return /weight/.test((x.name+" "+x.id+" "+(x.placeholder||"")).toLowerCase());});
+  var ageField=candidates.find(function(x){return /(^|[^a-z])age([^a-z]|$)/.test((x.name+" "+x.id+" "+(x.placeholder||"")).toLowerCase());});
+  if(weightField&&weightField.value)byId("rxDoseWeight").value=weightField.value;
+  if(ageField&&ageField.value)byId("rxDoseAge").value=ageField.value;
+
+  byId("rxDoseBasis").addEventListener("change",function(){
+   var mode=val("rxDoseBasis");
+   byId("rxDoseValueLabel").textContent=mode==="manual"?"Clinician-entered dose (mg per dose)":"Verified dose ("+(mode==="kgday"?"mg/kg/day":"mg/kg/dose")+")";
+   byId("rxDoseWeight").disabled=mode==="manual";
+  });
+  byId("rxDoseCalcBtn").addEventListener("click",calculateMedicine);
+  byId("rxDoseClinicianCheck").addEventListener("change",function(){
+   var d=window.rxDeskLastDose;byId("rxDoseAddBtn").disabled=!(d&&!d.error&&!d.warnings.length&&this.checked);
+  });
+  ["rxDoseMedicine","rxDoseWeight","rxDoseAge","rxDoseBasis","rxDoseValue","rxDoseFrequency","rxDoseMaxPer","rxDoseMaxDay","rxDoseConcMg","rxDoseConcMl","rxDoseTabletMg","rxDoseDuration","rxDoseRoute","rxDoseInstructions"].forEach(function(id){
+   byId(id).addEventListener("input",function(){byId("rxDoseAddBtn").disabled=true;window.rxDeskLastDose=null;});
+   byId(id).addEventListener("change",function(){byId("rxDoseAddBtn").disabled=true;window.rxDeskLastDose=null;});
+  });
+  byId("rxDoseAddBtn").addEventListener("click",function(){
+   var d=window.rxDeskLastDose;if(!d||d.error||d.warnings.length||!byId("rxDoseClinicianCheck").checked)return;
+   var route=val("rxDoseRoute"),duration=val("rxDoseDuration");
+   var instructions=val("rxDoseInstructions");
+   if(d.liquid!==null)instructions=(instructions?instructions+"; ":"")+"Volume "+fmt(d.liquid)+" mL per dose ("+fmt(d.concMg)+" mg/"+fmt(d.concMl)+" mL)";
+   if(d.tablets!==null)instructions=(instructions?instructions+"; ":"")+fmt(d.tablets)+" tablet(s) per dose";
+   var row={medicine:d.name,dose:fmt(d.perDose)+" mg per dose",route:route,frequency:d.frequency+" time(s)/day"+(duration?" for "+duration+" day(s)":""),duration:duration,instructions:instructions,calculation:d.formula+"; total "+fmt(d.daily)+" mg/day"};
+   window.rxDeskMedicationRows=window.rxDeskMedicationRows||[];window.rxDeskMedicationRows.push(row);
+   notes(d.name+": "+row.calculation+(instructions?"; "+instructions:""));
+   renderRows();byId("rxDoseOutput").textContent+="\n\nAdded to prescription after clinician verification. Review the PDF before signing.";
+   byId("rxDoseAddBtn").disabled=true;byId("rxDoseClinicianCheck").checked=false;
+  });
+  byId("rxDoseTable").addEventListener("click",function(event){
+   var b=event.target.closest("[data-rx-remove]");if(!b)return;
+   var i=Number(b.dataset.rxRemove);window.rxDeskMedicationRows.splice(i,1);renderRows();
+  });
+  byId("rxIVCalcBtn").addEventListener("click",function(){
+   var volume=Number(val("rxIVVolume")),hours=Number(val("rxIVHours")),drop=Number(val("rxIVDrop"));
+   if(!(volume>0&&hours>0)){byId("rxIVOutput").textContent="Enter positive fluid volume and infusion time.";return;}
+   var rate=volume/hours,out="Infusion rate: "+fmt(rate)+" mL/hour";
+   if(drop>0){var dpm=volume*drop/(hours*60);out+="\nDrip rate: "+fmt(dpm)+" drops/min (rounded: "+Math.round(dpm)+")";}
+   out+="\nFormula: mL/hour = volume ÷ hours; drops/min = (mL × drop factor) ÷ minutes";
+   byId("rxIVOutput").textContent=out;notes(out);
+  });
+  byId("rxBSACalcBtn").addEventListener("click",function(){
+   var height=Number(val("rxBSAHeight")),weight=Number(val("rxBSAWeight")),dose=Number(val("rxBSADose")),adult=Number(val("rxBSAAdult"));
+   if(!(height>0&&weight>0)){byId("rxBSAOutput").textContent="Enter positive height and weight.";return;}
+   var bsa=Math.sqrt(height*weight/3600),out="BSA: "+fmt(bsa)+" m² = √[(height cm × weight kg) / 3600]";
+   if(dose>0)out+="\nBSA-based amount: "+fmt(bsa*dose)+" mg ("+fmt(dose)+" mg/m² × "+fmt(bsa)+" m²)";
+   if(adult>0)out+="\nBSA-adjusted amount: "+fmt(bsa/1.73*adult)+" mg = (BSA / 1.73) × adult dose";
+   byId("rxBSAOutput").textContent=out;notes(out);
+  });
+  renderRows();
+ }
+ function renderRows(){
+  var rows=window.rxDeskMedicationRows||[],table=byId("rxDoseTable");
+  if(!rows.length){table.innerHTML="<tbody><tr><td colspan='5'>No clinician-approved medicines added yet.</td></tr></tbody>";return;}
+  var html="<thead><tr><th>Medicine</th><th>Dose</th><th>Route</th><th>Frequency / duration</th><th>Action</th></tr></thead><tbody>";
+  rows.forEach(function(r,i){html+="<tr><td>"+esc(r.medicine)+"</td><td>"+esc(r.dose)+"</td><td>"+esc(r.route||"-")+"</td><td>"+esc(r.frequency||"-")+"</td><td><button type='button' data-rx-remove='"+i+"'>Remove</button></td></tr>";});
+  table.innerHTML=html+"</tbody>";
+ }
+ if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",install);else install();
+})();
+</script>
+"""
     pdf_download_ui = r"""
 <style>
 #rxPdfPanel{margin:18px 0;padding:15px;border:1px solid #d7e2ec;border-radius:12px;background:#f8fbff}
@@ -1059,7 +1278,7 @@ def home():
   document.getElementById("rxPdfButton").addEventListener("click",async function(){
    var button=this,status=document.getElementById("rxPdfStatus");button.disabled=true;status.textContent="Preparing PDF...";
    var analysis=document.getElementById("aiOutput");
-   var data={fields:getFields(),analysis:analysis?analysis.value:"",medicationRows:getMedicines()};
+   var data={fields:getFields(),analysis:analysis?analysis.value:"",medicationRows:(window.rxDeskMedicationRows||[]).concat(getMedicines()),doseCalculationNotes:(window.rxDeskDoseNotes||[]).join("\n")};
    try{
     var response=await fetch("/api/prescription.pdf",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)});
     if(!response.ok){var msg="PDF generation failed.";try{var err=await response.json();msg=err.error||msg;}catch(e){}throw new Error(msg);}
@@ -1274,7 +1493,7 @@ def home():
 })();
 </script>
 """
-    html = html.replace("</body>", analytics_notice + patient_history_ui + visual_camera_ui + structured_report_ui + pdf_download_ui + emergency_triage_ui + "</body>")
+    html = html.replace("</body>", analytics_notice + patient_history_ui + visual_camera_ui + structured_report_ui + dose_calculator_ui + pdf_download_ui + emergency_triage_ui + "</body>")
 
     return Response(html, mimetype="text/html")
 
