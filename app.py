@@ -876,6 +876,42 @@ def home():
         grid.appendChild(card);
       });
       report.appendChild(grid);
+
+      // Keep dose calculation inside section 09 (Treatment).
+      var dosePanel = document.getElementById("rxDosePanel");
+      var treatmentCard = grid.querySelector('.rx-report-card[data-section="9"]');
+      if (dosePanel && treatmentCard) {
+        dosePanel.classList.add("rxDoseInsideTreatment");
+        treatmentCard.appendChild(dosePanel);
+
+        // Build suggestions from medication labels in the AI treatment section.
+        var medicineInput = document.getElementById("rxDoseMedicine");
+        if (medicineInput) {
+          var list = document.getElementById("rxSuggestedMeds");
+          if (!list) {
+            list = document.createElement("datalist");
+            list.id = "rxSuggestedMeds";
+            medicineInput.insertAdjacentElement("afterend", list);
+            medicineInput.setAttribute("list", "rxSuggestedMeds");
+          }
+          list.replaceChildren();
+          var suggestions = Array.from(treatmentCard.querySelectorAll(".rx-report-content li"))
+            .map(function (li) {
+              var text = String(li.innerText || "").trim();
+              var colon = text.indexOf(":");
+              if (colon < 2 || colon > 90) return "";
+              var name = text.slice(0, colon).replace(/^[-•* ]+/, "").trim();
+              if (/^(medication options|workbook treatment text|what must be verified|immediate\/supportive|advice|recommend|advise)/i.test(name)) return "";
+              return name;
+            })
+            .filter(function (name, index, all) { return name && all.indexOf(name) === index; });
+          suggestions.forEach(function (name) {
+            var option = document.createElement("option");
+            option.value = name;
+            list.appendChild(option);
+          });
+        }
+      }
     }
 
     var descriptor = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value");
@@ -1007,6 +1043,10 @@ def home():
 #rxDosePanel{margin:18px 0;padding:16px;border:1px solid #cddbe8;border-radius:13px;background:#fbfdff;color:#1d2939}
 #rxDosePanel h3{margin:0 0 5px;color:#164b63;font:750 16px system-ui}
 #rxDosePanel .rxDoseNote{margin:0 0 12px;color:#526273;font:12px/1.5 system-ui}
+#rxDosePanel.rxDoseInsideTreatment{margin:14px 0 0;padding:13px;background:#f7fafc;box-shadow:none}
+#rxDosePanel.rxDoseInsideTreatment h3{font-size:14px}
+#rxDosePanel.rxDoseInsideTreatment .rxDoseSafety{font-size:11px}
+
 #rxDosePanel .rxDoseGrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
 #rxDosePanel .rxDoseField{display:flex;min-width:0;flex-direction:column;gap:5px}
 #rxDosePanel label{font:650 12px/1.35 system-ui;color:#344054}
@@ -1120,7 +1160,7 @@ def home():
   var anchor=byId("rxStructuredReport")||byId("aiOutput");if(!anchor)return;
   var panel=document.createElement("section");panel.id="rxDosePanel";
   panel.innerHTML="<h3>Treatment & medication dose calculator</h3>"+
-   "<p class='rxDoseNote'>Enter the drug-specific prescribed dose from a trusted reference. RxDesk calculates the amount; it does not choose a medicine or decide the correct mg/kg dose.</p>"+
+   "<p class='rxDoseNote'>Use this calculator for a medicine listed in Treatment section 09 above. Choose a suggested medicine or enter another one, then enter the drug-specific dose from a trusted reference. RxDesk calculates the amount; it does not choose the medicine or invent the prescribed mg/kg dose.</p>"+
    "<div class='rxDoseGrid'>"+
    "<div class='rxDoseHeading'>A. Medicine dose calculation</div>"+
    "<div class='rxDoseField'><label for='rxDoseMedicine'>Medicine name</label><input id='rxDoseMedicine' placeholder='Enter prescribed medicine'></div>"+
@@ -1158,7 +1198,9 @@ def home():
    "<div class='rxDoseField'><button type='button' id='rxBSACalcBtn'>Calculate BSA / amount</button></div></div><div id='rxBSAOutput' role='status'></div></div>"+
    "<p class='rxDoseNote'>Formulas: dose = weight × prescribed mg/kg; for mg/kg/day, divide the daily total by doses/day; liquid mL = required mg ÷ (available mg / available mL); tablets = required mg ÷ strength per tablet; drops/min = (mL × drop factor) ÷ minutes; Mosteller BSA = √[(height cm × weight kg) / 3600]. Clark’s and Young’s rules are historical estimates and are not used. Loading dose formula (reference only): target concentration × Vd ÷ bioavailability. Maintenance dose rate formula (reference only): clearance × target concentration ÷ bioavailability. Loading and maintenance doses are not calculated here because their drug-specific pharmacokinetic inputs and units require independent verification.</p>";
 
-  anchor.insertAdjacentElement("afterend",panel);
+  var treatmentCard=document.querySelector('#rxStructuredReport .rx-report-card[data-section="9"]');
+  if(treatmentCard){panel.classList.add("rxDoseInsideTreatment");treatmentCard.appendChild(panel);}
+  else{anchor.insertAdjacentElement("afterend",panel);}
   var candidates=Array.from(document.querySelectorAll("input,textarea,select"));
   var weightField=candidates.find(function(x){return /weight/.test((x.name+" "+x.id+" "+(x.placeholder||"")).toLowerCase());});
   var ageField=candidates.find(function(x){return /(^|[^a-z])age([^a-z]|$)/.test((x.name+" "+x.id+" "+(x.placeholder||"")).toLowerCase());});
