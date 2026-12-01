@@ -4,7 +4,7 @@ import io
 from datetime import datetime
 from pathlib import Path
 from xml.sax.saxutils import escape
-from devanagari_reportlab import Shaper
+from devanagari_reportlab import Shaper, FALLBACK_CHARS
 
 def plain(value, limit=900):
     text = str(value or "").strip().replace("**", "")
@@ -79,10 +79,14 @@ def build_short_prescription_pdf(payload):
 
     def p(value, style="RxBody"):
         source = plain(value, 1400)
-        missing = shaper.missing_glyphs(source)
-        if missing:
-            codes = ", ".join("U+%04X" % ord(ch) for ch in sorted(missing)[:8])
-            raise ValueError("Unsupported PDF characters (%s). Current font supports English and Devanagari; add a suitable font for the other script." % codes)
+        # missing_glyphs() reports characters absent from the Devanagari font.
+        # The library's Latin fallback (Helvetica) intentionally handles English
+        # letters and common punctuation, so exclude those before rejecting a run.
+        missing = set(shaper.missing_glyphs(source))
+        unsupported = missing - set(FALLBACK_CHARS)
+        if unsupported:
+            codes = ", ".join("U+%04X" % ord(ch) for ch in sorted(unsupported)[:8])
+            raise ValueError("PDF cannot render characters outside the bundled Devanagari and Latin fallback fonts (%s). Remove those symbols or add the required script font." % codes)
         return shaper.paragraph(source, styles[style])
 
     def add_section(story, title, text, limit=650):
