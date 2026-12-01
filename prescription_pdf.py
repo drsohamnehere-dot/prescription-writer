@@ -8,6 +8,10 @@ from devanagari_reportlab import Shaper
 
 def plain(value, limit=900):
     text = str(value or "").strip().replace("**", "")
+    # Keep mathematical symbols printable even in PDF readers with limited glyph fallback.
+    text = (text.replace("×", " x ").replace("÷", " / ").replace("√", "sqrt")
+                .replace("²", "^2").replace("³", "^3").replace("≥", ">=")
+                .replace("≤", "<=").replace("—", "-").replace("–", "-").replace("’", "'"))
     text = re.sub(r"(?m)^\s*(?:[-*•]+|\d+[.)])\s*", "", text)
     text = re.sub(r"\s+", " ", text).strip()
     return text[:limit]
