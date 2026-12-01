@@ -91,9 +91,21 @@ def _clinical_domains(text):
 
 
 def _analytics_connection():
+    global ANALYTICS_DATABASE_URL
     if ANALYTICS_DATABASE_URL:
-        import psycopg
-        return psycopg.connect(ANALYTICS_DATABASE_URL, connect_timeout=5, sslmode="require")
+        try:
+            import psycopg
+            return psycopg.connect(ANALYTICS_DATABASE_URL, connect_timeout=5, sslmode="require")
+        except Exception:
+            # Keep the clinical application available if the optional analytics
+            # database is misconfigured or temporarily unreachable. Render's
+            # /tmp fallback is temporary; configure a valid PostgreSQL URL to
+            # restore persistent analytics on the next process restart.
+            app.logger.warning(
+                "RxDesk PostgreSQL analytics connection failed; using temporary SQLite fallback. "
+                "Check RXDESK_ANALYTICS_DATABASE_URL credentials."
+            )
+            ANALYTICS_DATABASE_URL = ""
     path = Path(ANALYTICS_SQLITE_PATH)
     path.parent.mkdir(parents=True, exist_ok=True)
     return sqlite3.connect(str(path), timeout=10)
