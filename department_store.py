@@ -40,6 +40,7 @@ ALIASES = {
     "ortho": "Orthopaedics", "orthopaedics": "Orthopaedics", "orthopedics": "Orthopaedics",
     "pedia": "Paediatrics", "pediatrics": "Paediatrics", "paediatrics": "Paediatrics",
     "obg": "Obstetrics & Gynaecology", "obgyn": "Obstetrics & Gynaecology",
+    "obstetrics & gynaecology": "Obstetrics & Gynaecology", "obstetrics and gynaecology": "Obstetrics & Gynaecology",
     "obstetrics": "Obstetrics & Gynaecology", "gynaecology": "Obstetrics & Gynaecology",
     "gynecology": "Obstetrics & Gynaecology",
     "radio": "Radiology", "radiology": "Radiology", "radiodiagnosis": "Radiology",
