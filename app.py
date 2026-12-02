@@ -2011,11 +2011,73 @@ def transcribe():
         return jsonify(error=f"Could not reach transcription service: {exc}"), 502
 
 
+def _analysis_response_with_case(payload, presentation, features, patient_history, context, analysis_text, matches, triage, ai_enabled):
+    response_data = {
+        "analysis": analysis_text,
+        "matches": matches,
+        "reference_status": REFERENCE_STATUS,
+        "ai_enabled": ai_enabled,
+        "triage": triage,
+    }
+    # Internal callers (for example the WhatsApp webhook) retain their existing
+    # flow. The protected browser endpoint stores a complete encrypted case.
+    if request.path != "/api/analyze" or request.method != "POST":
+        return jsonify(response_data)
+
+    submitted_snapshot = payload.get("case_snapshot")
+    if not isinstance(submitted_snapshot, (dict, list)):
+        submitted_snapshot = {}
+    case_payload = {
+        "analysis_case_id": payload.get("analysis_case_id"),
+        "analysis_run_id": payload.get("analysis_run_id"),
+        "input": {
+            "original_request": {
+                key: value for key, value in payload.items()
+                if key not in {"analysis_case_id", "analysis_run_id"}
+            },
+            "presentation": presentation,
+            "features": features,
+            "patient_history": patient_history,
+            "context": context,
+            "form_snapshot": submitted_snapshot,
+        },
+        "generated": {
+            "analysis": analysis_text,
+            "matches": matches,
+            "reference_status": REFERENCE_STATUS,
+            "ai_enabled": ai_enabled,
+            "triage": triage,
+        },
+    }
+    try:
+        stored = save_analysis_case(case_payload)
+        response_data.update({
+            "case_saved": True,
+            "analysis_case_id": stored["analysis_case_id"],
+            "analysis_run_count": stored["analysis_run_count"],
+        })
+        return jsonify(response_data)
+    except Exception:
+        app.logger.exception("Encrypted clinical analysis case storage failed")
+        response_data.update({
+            "case_saved": False,
+            "case_save_error": "The analysis was generated but the full clinical case was NOT saved. Check the dedicated clinical database and encryption settings before proceeding.",
+            "analysis_case_id": payload.get("analysis_case_id", ""),
+        })
+        return jsonify(response_data), 503
+
+
 @app.post("/api/analyze")
 def analyze():
+    if request.path == "/api/analyze" and request.method == "POST":
+        auth_error = _clinical_write_auth_response()
+        if auth_error:
+            return auth_error
     payload = request.get_json(silent=True) or {}
-    presentation = clean(payload.get("presentation"), 12000)
+    presentation = clean(payload.get("presentation") or payload.get("transcript"), 12000)
     features = payload.get("features") or {}
+    if not isinstance(features, dict):
+        features = {}
     features = {
         "symptoms": clean(features.get("symptoms"), 5000),
         "signs": clean(features.get("signs"), 5000),
@@ -2025,6 +2087,8 @@ def analyze():
         "duration": clean(features.get("duration"), 300),
     }
     context = payload.get("context") or {}
+    if not isinstance(context, dict):
+        context = {"clinician_context": str(context)[:12000]}
     raw_patient_history = payload.get("patient_history") or {}
     if not isinstance(raw_patient_history, dict):
         raw_patient_history = {}
@@ -2089,12 +2153,10 @@ def analyze():
     reference_context = "\n\n".join(match_context) if match_context else "No sufficiently matching workbook rows were retrieved."
 
     if not OPENAI_API_KEY:
-        return jsonify(
-            analysis="AI analysis is not configured on this server. The local catalogue search has still run. Add OPENAI_API_KEY in Render Environment to enable the language-model analysis. Do not treat catalogue matches as a diagnosis.",
-            matches=matches,
-            reference_status=REFERENCE_STATUS,
-            ai_enabled=False,
-            triage=triage,
+        analysis_text = "AI analysis is not configured on this server. The local catalogue search has still run. Add OPENAI_API_KEY in Render Environment to enable the language-model analysis. Do not treat catalogue matches as a diagnosis."
+        return _analysis_response_with_case(
+            payload, presentation, features, patient_history, context,
+            analysis_text, matches, triage, ai_enabled=False
         )
 
     system_prompt = """You are RxDesk's clinician-facing clinical reasoning and documentation assistant. You support a qualified clinician; you are not a substitute for clinical judgement, examination, local protocols or a licensed prescriber. Produce a practical, specific DRAFT even when a patient's story is incomplete. Never pretend missing information is known.
@@ -2175,7 +2237,10 @@ AI-GENERATED CLINICAL SUPPORT DRAFT — NOT A CONFIRMED DIAGNOSIS OR PRESCRIPTIO
         if not response.ok:
             return jsonify(error="AI provider error: " + response.text[:1000], matches=matches, triage=triage), 502
         analysis_text = response.json()["choices"][0]["message"]["content"]
-        return jsonify(analysis=analysis_text, matches=matches, reference_status=REFERENCE_STATUS, ai_enabled=True, triage=triage)
+        return _analysis_response_with_case(
+            payload, presentation, features, patient_history, context,
+            analysis_text, matches, triage, ai_enabled=True
+        )
     except (requests.RequestException, KeyError, IndexError, ValueError) as exc:
         return jsonify(error=f"AI analysis failed: {exc}", matches=matches, triage=triage), 502
 
