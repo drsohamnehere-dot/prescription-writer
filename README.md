@@ -90,14 +90,14 @@ Set the Meta callback URL to `https://prescription-writer.onrender.com/webhooks/
 1. A patient first receives an AI-processing notice. The patient must reply `YES` before text is analysed or a voice note is downloaded/transcribed. `STOP` revokes consent.
 2. Consented patient text or voice notes are passed through the existing `/api/analyze` engine and stored through the encrypted clinical store.
 3. The allow-listed doctor number(s) receive the analysis draft and record reference on WhatsApp.
-4. A doctor can send `DRAFT: <presentation>` or a voice note to generate a doctor-submitted draft.
+4. Before a doctor-submitted case, the allow-listed doctor must send `CONSENT YES`. This records a one-use attestation for 15 minutes that the patient has been informed and consented to the applicable AI processing and sharing. The doctor then sends `DRAFT: <presentation>` or one voice note. Use de-identified presentation text where possible. The attestation is consumed once.
 5. The full draft is reviewed in RxDesk. The integration never signs a prescription or automatically sends a prescription or medication instructions to a patient.
 6. Phrase-based emergency red flags bypass AI generation and trigger immediate emergency guidance plus an urgent clinician notification. This limited phrase screen is not validated triage and cannot rule out an emergency.
 
 ### Important pilot limitations
 - This feature must be reviewed and tested on a Meta test number before production.
 - Patient WhatsApp messages and voice notes are processed by Meta and, after consent, the configured OpenAI API. Confirm hospital approval, patient notice/consent, contractual safeguards and applicable Indian privacy/health-data requirements before a live pilot.
-- Only authorised clinician numbers may use the doctor workflow. The allow-list is a deployment safeguard, not full clinician identity verification.
+- Only authorised clinician numbers may use the doctor workflow. The allow-list is a deployment safeguard, not full clinician identity verification. The doctor-submitted workflow also requires a one-use `CONSENT YES` attestation, which expires after 15 minutes. The doctor must use this only after the patient has actually been informed and has consented.
 - The current MVP creates clinician-review drafts. It does not provide an approval command in WhatsApp, a patient-facing prescription delivery flow, or appointment booking.
 - Create an approved Utility template with exactly this body (three parameters): `RxDesk: A clinician-review draft is ready. Reference: {{1}}. Priority: {{2}}. Review securely: {{3}}. This is an AI draft and requires clinician verification.` Set its template name in `RXDESK_WHATSAPP_DOCTOR_TEMPLATE_NAME` and set the matching language code. The template must be approved by Meta before live use.
 - Ensure the existing clinical PostgreSQL database and Fernet encryption key are configured; WhatsApp draft storage fails closed if encrypted storage is unavailable.
