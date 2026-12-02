@@ -50,7 +50,14 @@ The clinical database uses TLS and stores the complete JSON record as Fernet-enc
 - `GET /admin/departments` — protected department ranking dashboard.
 - `GET /admin/departments/data` — protected aggregate counts.
 - `GET /admin/prescriptions/<prescription_id>` — protected retrieval/decryption of one complete record.
-- `GET /admin/analytics` — existing usage analytics dashboard.
+- `GET /admin/analytics` — usage analytics dashboard.
+
+## Aggregate symptom and search trends
+
+- RxDesk records counts of AI-analysis requests, medicine-catalogue searches, voice-transcription requests, and broad clinical-domain categories (for example respiratory, gastrointestinal, neurological, and musculoskeletal).
+- Analytics stores only event type, HTTP outcome, and broad domain tags. It does **not** store exact search phrases, patient narratives, names, contact details, audio, transcripts, or AI-generated answers in the analytics tables.
+- Analytics prefers `RXDESK_ANALYTICS_DATABASE_URL`. As a guarded fallback, it can use the separate `rxdesk_analytics` schema inside the RxDesk clinical PostgreSQL database **only when** `RXDESK_ANALYTICS_USE_CLINICAL_DATABASE=true` is set after verifying that database is dedicated to RxDesk and is not shared with NeuroTrade or another project. On Render, if neither approved persistent PostgreSQL connection works, analytics reports an error rather than silently writing to temporary `/tmp` storage.
+- These reports show aggregate usage and symptom-category trends, not a patient-by-patient history and not medicine effectiveness. To study treatment response, a clinician must separately record consented follow-up outcomes (such as improved / unchanged / worse, adherence, adverse effects, and follow-up interval). Observed outcomes are not proof that a medicine caused the improvement; proper study design and clinical review are required.
 
 ### Privacy and deployment requirements
 
