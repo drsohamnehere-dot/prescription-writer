@@ -2072,5 +2072,10 @@ AI-GENERATED CLINICAL SUPPORT DRAFT — NOT A CONFIRMED DIAGNOSIS OR PRESCRIPTIO
         return jsonify(error=f"AI analysis failed: {exc}", matches=matches, triage=triage), 502
 
 
+# WhatsApp Cloud API integration (separate module; existing RxDesk app and database retained).
+from whatsapp_integration import register_whatsapp_routes
+register_whatsapp_routes(app, analyze, save_prescription, _detect_emergency_red_flags)
+
+
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(os.getenv("PORT", "5000")), debug=False)
