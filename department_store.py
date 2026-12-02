@@ -95,17 +95,39 @@ def ensure_schema() -> None:
         with _connection() as conn:
             conn.execute("CREATE SCHEMA IF NOT EXISTS rxdesk_clinical")
             conn.execute("""
+                CREATE TABLE IF NOT EXISTS rxdesk_clinical.analysis_cases (
+                    case_id UUID PRIMARY KEY,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    run_count INTEGER NOT NULL DEFAULT 0,
+                    payload_ciphertext BYTEA NOT NULL
+                )
+            """)
+            conn.execute("""
+                CREATE INDEX IF NOT EXISTS rxdesk_analysis_cases_updated_idx
+                ON rxdesk_clinical.analysis_cases (updated_at DESC)
+            """)
+            conn.execute("""
                 CREATE TABLE IF NOT EXISTS rxdesk_clinical.prescriptions (
                     prescription_id UUID PRIMARY KEY,
                     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                     department TEXT NOT NULL,
+                    analysis_case_id UUID,
                     payload_ciphertext BYTEA NOT NULL
                 )
             """)
             conn.execute("""
+                ALTER TABLE rxdesk_clinical.prescriptions
+                ADD COLUMN IF NOT EXISTS analysis_case_id UUID
+            """)
+            conn.execute("""
                 CREATE INDEX IF NOT EXISTS rxdesk_prescriptions_department_created_idx
                 ON rxdesk_clinical.prescriptions (department, created_at DESC)
+            """)
+            conn.execute("""
+                CREATE INDEX IF NOT EXISTS rxdesk_prescriptions_analysis_case_idx
+                ON rxdesk_clinical.prescriptions (analysis_case_id)
             """)
         _SCHEMA_READY = True
 
@@ -155,23 +177,153 @@ def save_prescription(payload: dict[str, Any]) -> dict[str, Any]:
         prescription_id = str(uuid.UUID(raw_id))
     except ValueError as exc:
         raise ValueError("prescriptionId must be a valid UUID.") from exc
+    raw_case_id = str(payload.get("analysisCaseId") or "").strip()
+    analysis_case_id = None
+    if raw_case_id:
+        try:
+            analysis_case_id = str(uuid.UUID(raw_case_id))
+        except ValueError as exc:
+            raise ValueError("analysisCaseId must be a valid UUID.") from exc
     safe_payload = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     encrypted = cipher.encrypt(safe_payload)
     with _connection() as conn:
         conn.execute("""
             INSERT INTO rxdesk_clinical.prescriptions
-                (prescription_id, department, payload_ciphertext)
-            VALUES (%s, %s, %s)
+                (prescription_id, department, analysis_case_id, payload_ciphertext)
+            VALUES (%s, %s, %s, %s)
             ON CONFLICT (prescription_id) DO UPDATE SET
                 department = EXCLUDED.department,
+                analysis_case_id = EXCLUDED.analysis_case_id,
                 payload_ciphertext = EXCLUDED.payload_ciphertext,
                 updated_at = NOW()
-        """, (prescription_id, department, encrypted))
+        """, (prescription_id, department, analysis_case_id, encrypted))
     return {
         "prescription_id": prescription_id,
         "department": department,
         "classification_source": source,
         "stored": True,
+    }
+
+
+
+def save_analysis_case(payload: dict[str, Any]) -> dict[str, Any]:
+    """Encrypt and append one complete analysis run to its clinical case record."""
+    if not isinstance(payload, dict):
+        raise ValueError("Analysis case payload must be a JSON object.")
+    cipher = _cipher()
+    ensure_schema()
+
+    raw_case_id = str(payload.get("analysis_case_id") or uuid.uuid4())
+    raw_run_id = str(payload.get("analysis_run_id") or uuid.uuid4())
+    try:
+        case_id = str(uuid.UUID(raw_case_id))
+        run_id = str(uuid.UUID(raw_run_id))
+    except ValueError as exc:
+        raise ValueError("Analysis case and run IDs must be valid UUIDs.") from exc
+
+    run = {
+        "run_id": run_id,
+        "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "input": payload.get("input") if isinstance(payload.get("input"), dict) else {},
+        "generated": payload.get("generated") if isinstance(payload.get("generated"), dict) else {},
+    }
+    initial = {
+        "schema_version": 1,
+        "case_id": case_id,
+        "analysis_runs": [],
+    }
+    initial_encrypted = cipher.encrypt(
+        json.dumps(initial, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    )
+
+    # Lock the case row so two near-simultaneous analysis clicks do not overwrite
+    # each other's encrypted run history.
+    with _connection() as conn:
+        conn.execute("""
+            INSERT INTO rxdesk_clinical.analysis_cases
+                (case_id, run_count, payload_ciphertext)
+            VALUES (%s, 0, %s)
+            ON CONFLICT (case_id) DO NOTHING
+        """, (case_id, initial_encrypted))
+        row = conn.execute("""
+            SELECT payload_ciphertext
+            FROM rxdesk_clinical.analysis_cases
+            WHERE case_id = %s
+            FOR UPDATE
+        """, (case_id,)).fetchone()
+        if not row:
+            raise RuntimeError("The analysis case could not be initialised.")
+        current = json.loads(cipher.decrypt(bytes(row[0])).decode("utf-8"))
+        runs = current.get("analysis_runs")
+        if not isinstance(runs, list):
+            runs = []
+        if not any(isinstance(item, dict) and item.get("run_id") == run_id for item in runs):
+            runs.append(run)
+        current.update({
+            "schema_version": 1,
+            "case_id": case_id,
+            "analysis_runs": runs,
+            "latest_run_id": run_id,
+            "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        })
+        encrypted = cipher.encrypt(
+            json.dumps(current, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        )
+        conn.execute("""
+            UPDATE rxdesk_clinical.analysis_cases
+            SET run_count = %s, payload_ciphertext = %s, updated_at = NOW()
+            WHERE case_id = %s
+        """, (len(runs), encrypted, case_id))
+
+    return {
+        "analysis_case_id": case_id,
+        "analysis_run_count": len(runs),
+        "stored": True,
+    }
+
+
+def list_analysis_cases(limit: int = 100) -> list[dict[str, Any]]:
+    """Return non-identifying case metadata for the protected admin list."""
+    ensure_schema()
+    safe_limit = max(1, min(int(limit or 100), 500))
+    with _connection() as conn:
+        rows = conn.execute("""
+            SELECT case_id, created_at, updated_at, run_count
+            FROM rxdesk_clinical.analysis_cases
+            ORDER BY updated_at DESC
+            LIMIT %s
+        """, (safe_limit,)).fetchall()
+    return [{
+        "analysis_case_id": str(row[0]),
+        "created_at": row[1].isoformat(),
+        "updated_at": row[2].isoformat(),
+        "analysis_run_count": int(row[3] or 0),
+    } for row in rows]
+
+
+def get_analysis_case(case_id: str) -> dict[str, Any]:
+    """Decrypt one complete case and its analysis history for an authenticated admin."""
+    cipher = _cipher()
+    ensure_schema()
+    try:
+        key = str(uuid.UUID(case_id))
+    except ValueError as exc:
+        raise ValueError("Invalid analysis case ID.") from exc
+    with _connection() as conn:
+        row = conn.execute("""
+            SELECT case_id, created_at, updated_at, run_count, payload_ciphertext
+            FROM rxdesk_clinical.analysis_cases
+            WHERE case_id = %s
+        """, (key,)).fetchone()
+    if not row:
+        raise LookupError("Analysis case not found.")
+    payload = json.loads(cipher.decrypt(bytes(row[4])).decode("utf-8"))
+    return {
+        "analysis_case_id": str(row[0]),
+        "created_at": row[1].isoformat(),
+        "updated_at": row[2].isoformat(),
+        "analysis_run_count": int(row[3] or 0),
+        "case": payload,
     }
 
 
