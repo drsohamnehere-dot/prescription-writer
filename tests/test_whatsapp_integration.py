@@ -25,3 +25,33 @@ def test_doctor_message_is_clearly_marked_as_unsigned_draft():
     assert "NOT A PRESCRIPTION" in text
     assert "NOT SIGNED" in text
     assert "Clinical review text" in text
+
+
+def test_doctor_template_contains_reference_priority_and_secure_link(monkeypatch):
+    from whatsapp_integration import _send_doctor_template
+    import whatsapp_integration
+
+    captured = {}
+
+    class FakeResponse:
+        ok = True
+
+    def fake_post(url, headers, json, timeout):
+        captured["url"] = url
+        captured["payload"] = json
+        return FakeResponse()
+
+    monkeypatch.setenv("RXDESK_WHATSAPP_ACCESS_TOKEN", "test-token")
+    monkeypatch.setenv("RXDESK_WHATSAPP_PHONE_NUMBER_ID", "123456789")
+    monkeypatch.setenv("RXDESK_WHATSAPP_DOCTOR_TEMPLATE_NAME", "rxdesk_new_draft")
+    monkeypatch.setenv("RXDESK_WHATSAPP_DOCTOR_TEMPLATE_LANGUAGE", "en")
+    monkeypatch.setattr(whatsapp_integration.requests, "post", fake_post)
+
+    _send_doctor_template("+91 98765 43210", "record-123", "URGENT")
+
+    body = captured["payload"]["template"]["components"][0]["parameters"]
+    assert [x["text"] for x in body] == [
+        "record-123",
+        "URGENT",
+        "https://prescription-writer.onrender.com/admin/prescriptions/record-123",
+    ]
