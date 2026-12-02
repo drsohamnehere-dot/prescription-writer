@@ -176,10 +176,12 @@ def _format_doctor_draft(record_id: str, sender: str | None, analysis: dict) -> 
     urgency = "URGENT REVIEW FLAGGED" if triage.get("urgent") else "Routine clinician review requested"
     red_flags = ", ".join(triage.get("red_flags") or []) or "None flagged by limited phrase screen"
     body = str(analysis.get("analysis") or "")
+    base_url = _cfg("RXDESK_PUBLIC_BASE_URL", "https://prescription-writer.onrender.com").rstrip("/")
+    review_url = f"{base_url}/admin/prescriptions/{record_id}"
     return (f"RxDesk WhatsApp — CLINICIAN REVIEW DRAFT\nReference: {record_id}\n"
         f"Sender: {sender or 'Doctor-submitted case'}\nStatus: NOT A PRESCRIPTION — NOT SIGNED\n"
-        f"{urgency}\nRed flags: {red_flags}\n\n{body[:2700]}\n\n"
-        "Open the protected RxDesk admin prescription record to review the full encrypted draft. "
+        f"{urgency}\nRed flags: {red_flags}\n\nOpen protected RxDesk record (login required):\n{review_url}\n\n"
+        f"{body[:2450]}\n\n"
         "Verify patient identity, history, examination, allergies and medicines. No treatment may be issued "
         "until a licensed clinician independently reviews and signs it.")[:3990]
 
