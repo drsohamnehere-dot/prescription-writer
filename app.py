@@ -1873,12 +1873,12 @@ def home():
    var caseId=window.rxDeskAnalysisCaseId||makeUuid();window.rxDeskAnalysisCaseId=caseId;
    var runId=makeUuid();
    var context={
-    patient_details:{name:val("pname")||firstValue(/patient name|full name/),mobile:val("mobile")||firstValue(/mobile|phone|contact number/),address:val("address")||firstValue(/address|residential address/),age:age,sex:sex},
+     patient_details:{age:age,sex:sex},
     clinician_assessment:{hpi:hpi,history:history,examination:exam,working_diagnosis:val("diagnosis")||firstValue(/working diagnosis|diagnosis/),investigations_plan:val("investigations")||firstValue(/investigation|plan/),advice_follow_up:val("advice")||firstValue(/advice|follow.?up/)},
     vitals:{blood_pressure:val("bp")||firstValue(/blood pressure|\bbp\b/),pulse:val("pulse")||firstValue(/pulse/),temperature:val("temp")||firstValue(/temperature/),spo2:val("spo2")||firstValue(/spo2|oxygen saturation/),respiratory_rate:firstValue(/respiratory rate/),weight:firstValue(/weight/)},
     patient_history:window.rxDeskPatientHistory||{},
     medication_fields:snapshot.filter(function(x){return /medicine|medication|drug|dose|route|frequency|duration/.test(x.label);}),
-    all_submitted_fields:snapshot,
+
     generated_before_analysis:{safety_review:generatedText("reviewout"),visual_assessment:window.rxDeskVisualFindings||"",dose_calculation:generatedText("rxDoseOutput"),dose_table:generatedText("rxDoseTable"),iv_calculation:generatedText("rxIVOutput"),bsa_calculation:generatedText("rxBSAOutput")}
    };
    var features={symptoms:symptoms,signs:signs,presentation:presentation,history:history,onset:firstValue(/onset/),duration:firstValue(/duration|course/)};
@@ -2191,7 +2191,7 @@ def _analysis_response_with_case(payload, presentation, features, patient_histor
         "input": {
             "original_request": {
                 key: value for key, value in payload.items()
-                if key not in {"analysis_case_id", "analysis_run_id"}
+                if key not in {"analysis_case_id", "analysis_run_id", "case_snapshot"}
             },
             "presentation": presentation,
             "features": features,
