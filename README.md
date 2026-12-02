@@ -76,6 +76,9 @@ Add these to the existing `prescription-writer` Render service after reviewing a
 - `RXDESK_WHATSAPP_DOCTOR_NUMBERS` — comma-separated authorised doctor WhatsApp numbers in international format (digits only is accepted).
 - `RXDESK_WHATSAPP_CONSENT_HASH_KEY` — independent long random secret used to HMAC-hash patient phone numbers for consent records.
 - `RXDESK_WHATSAPP_GRAPH_VERSION` — optional; defaults to `v26.0`.
+- `RXDESK_WHATSAPP_DOCTOR_TEMPLATE_NAME` — required Meta-approved Utility message template for notifying doctors about a new draft.
+- `RXDESK_WHATSAPP_DOCTOR_TEMPLATE_LANGUAGE` — optional; defaults to `en` and must match the approved template language.
+- `RXDESK_PUBLIC_BASE_URL` — optional; defaults to `https://prescription-writer.onrender.com`.
 - `RXDESK_WHATSAPP_TRANSCRIPTION_MODEL` — optional; defaults to `gpt-4o-mini-transcribe`.
 
 The integration reuses the existing `OPENAI_API_KEY`, `RXDESK_CLINICAL_DATABASE_URL`, `RXDESK_PRESCRIPTION_ENCRYPTION_KEY`, and `RXDESK_ADMIN_PASSWORD`. It creates two small tables in the existing dedicated RxDesk clinical PostgreSQL schema: consent records store only an HMAC hash of the WhatsApp sender number, and webhook idempotency records store the WhatsApp message ID and processing status. Full presentation and analysis drafts continue to use the existing encrypted prescription store.
@@ -96,4 +99,5 @@ Set the Meta callback URL to `https://prescription-writer.onrender.com/webhooks/
 - Patient WhatsApp messages and voice notes are processed by Meta and, after consent, the configured OpenAI API. Confirm hospital approval, patient notice/consent, contractual safeguards and applicable Indian privacy/health-data requirements before a live pilot.
 - Only authorised clinician numbers may use the doctor workflow. The allow-list is a deployment safeguard, not full clinician identity verification.
 - The current MVP creates clinician-review drafts. It does not provide an approval command in WhatsApp, a patient-facing prescription delivery flow, or appointment booking.
+- Create an approved Utility template with exactly this body (three parameters): `RxDesk: A clinician-review draft is ready. Reference: {{1}}. Priority: {{2}}. Review securely: {{3}}. This is an AI draft and requires clinician verification.` Set its template name in `RXDESK_WHATSAPP_DOCTOR_TEMPLATE_NAME` and set the matching language code. The template must be approved by Meta before live use.
 - Ensure the existing clinical PostgreSQL database and Fernet encryption key are configured; WhatsApp draft storage fails closed if encrypted storage is unavailable.
