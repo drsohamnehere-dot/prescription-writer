@@ -958,7 +958,7 @@ def home():
 (function(){
  function txt(s){return String(s||"").trim();}
  function historyContext(){
-  var h=window.rxDeskPatientHistory||{},keys=["age","sex","symptoms_timeline","sites_timeline","onset","course","treatment_taken","treatment_response","aggravated_by","relieved_by","associated_with","past_diseases","current_drugs","allergies","occupation"];
+  var h=window.rxDeskPatientHistory||{},keys=["age","sex","weight_kg","symptoms_timeline","sites_timeline","onset","course","treatment_taken","treatment_response","aggravated_by","relieved_by","associated_with","past_diseases","current_drugs","allergies","occupation"];
   var out={};keys.forEach(function(k){if(h[k])out[k]=h[k];});return out;
  }
  function findClearButton(){
@@ -1434,6 +1434,7 @@ def home():
   var grid=document.createElement("div");grid.className="rx-ph-grid";
   grid.appendChild(field("age","Age (years)","number","e.g. 42",false));
   grid.appendChild(field("sex","Sex","select","",false,[{value:"",label:"Select"},{value:"Female",label:"Female"},{value:"Male",label:"Male"},{value:"Intersex / another description",label:"Intersex / another description"},{value:"Not stated",label:"Not stated"}]));
+  grid.appendChild(field("weight_kg","Current measured weight (kg)","number","Enter measured weight in kg",false));
   grid.appendChild(field("pincode","Resident of — PIN code","text","6-digit PIN code",false));
   grid.appendChild(field("well_date","Was well / at usual baseline on","date","",false));
   grid.appendChild(head("SYMPTOM TIMELINE"));
@@ -1462,8 +1463,9 @@ def home():
   consent.appendChild(cb);consent.appendChild(label);grid.appendChild(consent);
   panel.appendChild(grid);
 
-  var age=existingValue(/^age\b/),sex=existingValue(/^(gender|sex)\b/),pin=existingValue(/pin ?code|pincode|postal code/);
+  var age=existingValue(/^age\b/),sex=existingValue(/^(gender|sex)\b/),pin=existingValue(/pin ?code|pincode|postal code/),weight=existingValue(/weight.*kg|weight \(kg\)/);
   if(age)panel.querySelector('[data-rx-history-key="age"]').value=age;
+  if(weight)panel.querySelector('[data-rx-history-key="weight_kg"]').value=weight;
   if(sex){var sx=panel.querySelector('[data-rx-history-key="sex"]');var opt=Array.from(sx.options).find(function(o){return o.value.toLowerCase()===sex.toLowerCase();});if(opt)sx.value=opt.value;}
   if(pin)panel.querySelector('[data-rx-history-key="pincode"]').value=pin;
 
@@ -1812,7 +1814,7 @@ def analyze():
     if not isinstance(raw_patient_history, dict):
         raw_patient_history = {}
     history_fields = [
-        "age", "sex", "pincode", "well_date", "symptoms_timeline", "sites_timeline",
+        "age", "sex", "weight_kg", "pincode", "well_date", "symptoms_timeline", "sites_timeline",
         "onset", "course", "treatment_taken", "treatment_response", "aggravated_by",
         "relieved_by", "associated_with", "patient_perceived_cause", "past_diseases",
         "current_drugs", "allergies", "occupation", "monthly_income", "dependants"
@@ -1905,9 +1907,9 @@ SAFETY AND CLINICAL REASONING:
 MEDICATION AND TREATMENT DECISION SUPPORT — IMPORTANT:
 - Do not give a generic line such as "use OTC medicines" when a useful clinical plan can be explained. Provide a focused, diagnosis-linked management discussion for the leading likely condition(s), even when the workbook has no matching row.
 - Split this section into (1) non-drug/supportive care, (2) medication options based on general clinical knowledge, and (3) treatment text found in the user's workbook, if any. Clearly label the source of each item.
-- Where clinically appropriate, name generic medicine options and their drug class, the reason/indication, expected benefit, important contraindications/cautions, common or serious adverse effects, relevant interactions, monitoring, and reasonable alternatives. Prioritise 1–3 options rather than listing many drugs. Do not recommend a medicine merely because it appears in the workbook.
+- Where clinically appropriate, name 1–3 generic medicine options and their drug class, the specific indication and why each fits the leading differential, expected benefit, important contraindications/cautions, common or serious adverse effects, relevant interactions, monitoring and reasonable alternatives. Format each option as: "Generic name (class): indication/reason; dose status; route/frequency/duration only if reference-supported; key cautions; monitoring." If the diagnosis is uncertain or patient safety facts are missing, say why a drug should be deferred rather than filling the list with speculative medicines. Do not recommend a medicine merely because it appears in the workbook.
 - Do not reflexively recommend antibiotics, steroids, injections, PPIs, combination cold medicines or other prescription drugs. Explain when they are not indicated and what evidence/clinical findings would be needed. Follow antimicrobial stewardship: no antibiotic suggestion without a plausible bacterial indication and appropriate local guidance.
-- Dose and duration: only provide a specific regimen when the working diagnosis is sufficiently supported, all patient-specific information needed for safe dosing is available, and the regimen can be tied to a recognised current guideline or reliable drug reference that you can name accurately. If any of these conditions is not met, do not guess a dose; give the generic option and clearly say which missing factors/source check are needed before the clinician enters a dose. For children, never calculate a dose without a verified current weight and age, formulation/concentration and maximum-dose check. Do not assume an adult dose.
+- Dose and duration: only provide a specific regimen when the working diagnosis is sufficiently supported, all patient-specific information needed for safe dosing is available, and the regimen can be tied to a recognised current guideline or reliable drug reference that you can name accurately. If any condition is not met, do not guess a dose; name the generic option only when clinically justified and state "Dose not established — clinician must verify a current drug reference." For every medication option, explicitly label dose status as "reference-supported" or "not established". If reference-supported, state the dose basis (mg/kg/dose, mg/kg/day, mg/m² or fixed adult dose), route, frequency, duration and named source/year only when genuinely known. The in-page dose calculator performs arithmetic only after the clinician enters the verified dose, weight, formulation and maximum dose; do not pretend the AI calculator has validated the regimen. For children, never calculate a dose without verified current weight and age, formulation/concentration and maximum-dose check. Do not assume an adult dose.
 - Before a medicine is considered, explicitly check: allergy and reaction; age and weight; pregnancy/lactation where relevant; renal and hepatic function; comorbidities; current medicines and interactions; relevant vitals, diagnosis severity and investigations. If missing, list the specific checks that prevent a safe final regimen.
 - Never produce a patient-ready or ready-to-sign prescription from AI analysis. Leave final drug selection, dose, route, frequency and duration to clinician approval and manual entry. Do not tell a patient to self-medicate.
 - The workbook is user-supplied material, not a validated formulary or guideline; it may be incomplete, duplicated, inaccurate or outdated. Quote its exact source row number when using it and label treatment text from it as unverified pending review.
