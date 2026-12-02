@@ -61,7 +61,7 @@ RULES = (
     ("Anaesthesia", r"\b(anaesthe|anesthe|pre[ -]?anaesthetic|pre[ -]?anesthetic|perioperative|airway management)\b"),
     ("Surgery", r"\b(surg|appendic|hernia|cholecyst|laparotom|wound closure|operative)\b"),
     ("Medicine", r"\b(internal medicine|general medicine|diabetes|hypertension|pneumonia|asthma|copd|heart failure|gastritis|fever)\b"),
-}
+)
 
 
 def _database_url() -> str:
