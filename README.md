@@ -55,3 +55,45 @@ The clinical database uses TLS and stores the complete JSON record as Fernet-enc
 ### Privacy and deployment requirements
 
 This is a prototype implementation, not a substitute for a production hospital information system. Before entering real patient information, complete institutional approval, patient notice/consent, a privacy impact assessment, role-based clinician accounts, audit logging, backup and disaster-recovery testing, key rotation, retention/deletion rules, and applicable Indian health-data/legal reviews. The shared clinical write token is a deployment gate, not individual clinician identity or a full role-based access-control system. Do not expose it publicly or embed it in source code. Use HTTPS, restrict database network access, and use a dedicated managed database with encrypted backups.
+
+
+## WhatsApp patient + doctor integration (feature branch)
+
+The WhatsApp integration is an optional module in the existing Flask application; it does not require a second repository or a separate Render service.
+
+### Routes
+- `GET /webhooks/whatsapp` — Meta webhook verification.
+- `POST /webhooks/whatsapp` — signed inbound WhatsApp text/audio webhook.
+- `GET /admin/whatsapp` — Basic-auth protected configuration status page.
+
+### Render environment variables
+Add these to the existing `prescription-writer` Render service after reviewing and merging the feature branch. Never put real values in GitHub.
+
+- `RXDESK_WHATSAPP_ACCESS_TOKEN` — Meta WhatsApp Cloud API access token.
+- `RXDESK_WHATSAPP_PHONE_NUMBER_ID` — phone number ID from the Meta WhatsApp API setup.
+- `RXDESK_WHATSAPP_VERIFY_TOKEN` — random webhook verification string you choose.
+- `RXDESK_WHATSAPP_APP_SECRET` — Meta app secret used to verify webhook signatures.
+- `RXDESK_WHATSAPP_DOCTOR_NUMBERS` — comma-separated authorised doctor WhatsApp numbers in international format (digits only is accepted).
+- `RXDESK_WHATSAPP_CONSENT_HASH_KEY` — independent long random secret used to HMAC-hash patient phone numbers for consent records.
+- `RXDESK_WHATSAPP_GRAPH_VERSION` — optional; defaults to `v26.0`.
+- `RXDESK_WHATSAPP_TRANSCRIPTION_MODEL` — optional; defaults to `gpt-4o-mini-transcribe`.
+
+The integration reuses the existing `OPENAI_API_KEY`, `RXDESK_CLINICAL_DATABASE_URL`, `RXDESK_PRESCRIPTION_ENCRYPTION_KEY`, and `RXDESK_ADMIN_PASSWORD`. It creates two small tables in the existing dedicated RxDesk clinical PostgreSQL schema: consent records store only an HMAC hash of the WhatsApp sender number, and webhook idempotency records store the WhatsApp message ID and processing status. Full presentation and analysis drafts continue to use the existing encrypted prescription store.
+
+### Meta webhook setup
+Set the Meta callback URL to `https://prescription-writer.onrender.com/webhooks/whatsapp`, use the exact same value as `RXDESK_WHATSAPP_VERIFY_TOKEN` in Meta's verify-token field, and subscribe to the `messages` webhook field. Configure the Meta app secret and access token in Render. Use the phone number ID, not the visible phone number.
+
+### Workflows
+1. A patient first receives an AI-processing notice. The patient must reply `YES` before text is analysed or a voice note is downloaded/transcribed. `STOP` revokes consent.
+2. Consented patient text or voice notes are passed through the existing `/api/analyze` engine and stored through the encrypted clinical store.
+3. The allow-listed doctor number(s) receive the analysis draft and record reference on WhatsApp.
+4. A doctor can send `DRAFT: <presentation>` or a voice note to generate a doctor-submitted draft.
+5. The full draft is reviewed in RxDesk. The integration never signs a prescription or automatically sends a prescription or medication instructions to a patient.
+6. Phrase-based emergency red flags bypass AI generation and trigger immediate emergency guidance plus an urgent clinician notification. This limited phrase screen is not validated triage and cannot rule out an emergency.
+
+### Important pilot limitations
+- This feature must be reviewed and tested on a Meta test number before production.
+- Patient WhatsApp messages and voice notes are processed by Meta and, after consent, the configured OpenAI API. Confirm hospital approval, patient notice/consent, contractual safeguards and applicable Indian privacy/health-data requirements before a live pilot.
+- Only authorised clinician numbers may use the doctor workflow. The allow-list is a deployment safeguard, not full clinician identity verification.
+- The current MVP creates clinician-review drafts. It does not provide an approval command in WhatsApp, a patient-facing prescription delivery flow, or appointment booking.
+- Ensure the existing clinical PostgreSQL database and Fernet encryption key are configured; WhatsApp draft storage fails closed if encrypted storage is unavailable.
