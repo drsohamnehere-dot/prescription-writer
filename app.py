@@ -1925,7 +1925,8 @@ def home():
  if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",start);else start();
 })();
 </script>
-"""    html = html.replace("</body>", analytics_notice + patient_history_ui + visual_camera_ui + structured_report_ui + dose_calculator_ui + pdf_download_ui + emergency_triage_ui + analysis_storage_ui + "</body>")
+"""
+    html = html.replace("</body>", analytics_notice + patient_history_ui + visual_camera_ui + structured_report_ui + dose_calculator_ui + pdf_download_ui + emergency_triage_ui + analysis_storage_ui + "</body>")
 
     return Response(html, mimetype="text/html")
 
