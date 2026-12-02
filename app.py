@@ -19,7 +19,7 @@ from pathlib import Path
 import requests
 from flask import Flask, jsonify, Response, request, g
 from clinical_engine import REFERENCE_RECORDS, REFERENCE_STATUS, rank_reference, replace_reference_from_xlsx
-from department_store import DEPARTMENTS, department_counts, get_prescription, save_prescription
+from department_store import (DEPARTMENTS, department_counts, get_prescription, save_prescription, save_analysis_case, get_analysis_case, list_analysis_cases)
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 20 * 1024 * 1024
@@ -666,7 +666,7 @@ a{color:#175b9c}.rank{font-weight:750}.bar{height:9px;background:#2871ad;border-
 <div class="card"><div class="muted">Stored in last 30 days</div><div class="metric" id="recent">—</div></div>
 <div class="card"><div class="muted">Clinical storage</div><div class="metric" style="font-size:16px" id="storage">—</div></div></div>
 <h2>Department priority ranking</h2><div class="card" style="padding:0;overflow:auto"><table><thead><tr><th>Rank</th><th>Department</th><th>Prescriptions</th><th>Share of total</th></tr></thead><tbody id="rows"><tr><td colspan="4">Loading…</td></tr></tbody></table></div>
-<p class="muted" id="rule"></p><p><a href="/admin/analytics">Back to usage analytics</a> · <a href="/">Open RxDesk</a></p></main>
+<p class="muted" id="rule"></p><p><a href="/admin/analysis-cases">Saved clinical analysis cases</a> · <a href="/admin/analytics">Back to usage analytics</a> · <a href="/">Open RxDesk</a></p></main>
 <script>
 (async function(){try{
  const r=await fetch("/admin/departments/data",{cache:"no-store"});if(!r.ok)throw new Error("Dashboard unavailable (HTTP "+r.status+")");
@@ -682,6 +682,68 @@ a{color:#175b9c}.rank{font-weight:750}.bar{height:9px;background:#2871ad;border-
  document.getElementById("rule").textContent=d.ranking;
  }catch(e){document.getElementById("rows").innerHTML='<tr><td colspan="4">'+e.message+'</td></tr>';}})();
 </script></body></html>"""
+    return Response(page, mimetype="text/html")
+
+
+@app.get("/admin/analysis-cases/data")
+def admin_analysis_cases_data():
+    auth_error = _admin_auth_response()
+    if auth_error:
+        return auth_error
+    try:
+        return jsonify(cases=list_analysis_cases())
+    except Exception:
+        app.logger.exception("Saved clinical analysis cases could not be listed")
+        return jsonify(error="Saved clinical cases are unavailable. Check clinical database configuration."), 503
+
+
+@app.get("/admin/analysis-cases/<uuid:case_id>")
+def admin_get_analysis_case(case_id):
+    auth_error = _admin_auth_response()
+    if auth_error:
+        return auth_error
+    try:
+        return jsonify(get_analysis_case(str(case_id)))
+    except LookupError:
+        return jsonify(error="Analysis case not found."), 404
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
+    except Exception:
+        app.logger.exception("Encrypted analysis case could not be retrieved")
+        return jsonify(error="Analysis case could not be decrypted. Check the encryption key and database."), 503
+
+
+@app.get("/admin/analysis-cases")
+def admin_analysis_cases():
+    auth_error = _admin_auth_response()
+    if auth_error:
+        return auth_error
+    page = """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RxDesk · Saved Clinical Cases</title><style>
+*{box-sizing:border-box}body{margin:0;background:#f3f6fa;color:#162538;font:15px system-ui}
+header{background:#123b62;color:#fff;padding:22px max(18px,calc((100% - 1050px)/2))}
+main{max-width:1050px;margin:24px auto;padding:0 16px}.card{background:#fff;border:1px solid #dce5ef;border-radius:12px;padding:16px;margin:14px 0}
+.notice{background:#fff7e8;border:1px solid #f0d7a4;border-radius:10px;padding:12px;line-height:1.5}
+table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:12px;border-bottom:1px solid #edf0f4}th{background:#f7f9fc}
+a{color:#175b9c}.muted{color:#66758a;font-size:13px}
+</style></head><body><header><h1>Saved clinical analysis cases</h1><p>Encrypted clinical records · latest 100 cases</p></header><main>
+<div class="notice">These are identifiable clinical records, not aggregate analytics. Only authorised staff should open them. Each record includes the submitted form snapshot, analysis request, generated AI draft, clinical matches and triage output. Audio recordings themselves are not retained.</div>
+<div class="card"><p id="status" class="muted">Loading saved cases…</p><table><thead><tr><th>Case reference</th><th>Created</th><th>Last updated</th><th>Analysis runs</th></tr></thead><tbody id="rows"><tr><td colspan="4">Loading…</td></tr></tbody></table></div>
+<p><a href="/admin/analytics">Usage analytics</a> · <a href="/admin/departments">Department ranking</a> · <a href="/">Open RxDesk</a></p>
+<script>
+(async function(){try{
+ const r=await fetch("/admin/analysis-cases/data",{cache:"no-store"});if(!r.ok)throw new Error("Could not load saved cases (HTTP "+r.status+").");
+ const d=await r.json(),rows=document.getElementById("rows");rows.replaceChildren();
+ if(!d.cases.length){rows.innerHTML="<tr><td colspan='4'>No analysis cases have been saved yet.</td></tr>";}
+ (d.cases||[]).forEach(function(item){
+  const tr=document.createElement("tr"),id=document.createElement("td"),a=document.createElement("a");
+  a.href="/admin/analysis-cases/"+encodeURIComponent(item.analysis_case_id);a.textContent=item.analysis_case_id;id.appendChild(a);tr.appendChild(id);
+  [new Date(item.created_at).toLocaleString(),new Date(item.updated_at).toLocaleString(),item.analysis_run_count].forEach(function(v){const td=document.createElement("td");td.textContent=v;tr.appendChild(td);});
+  rows.appendChild(tr);
+ });
+ document.getElementById("status").textContent="Loaded "+(d.cases||[]).length+" case records. Patient details are not shown in this list.";
+}catch(e){document.getElementById("status").textContent=e.message;document.getElementById("rows").innerHTML="<tr><td colspan='4'>"+e.message+"</td></tr>";}})();
+</script></main></body></html>"""
     return Response(page, mimetype="text/html")
 
 
@@ -751,7 +813,7 @@ a{color:#175b9c}button{background:#175b9c;color:white;border:0;border-radius:8px
 <div class="grid" id="metrics"></div><h2>Most queried clinical domains · last 30 days</h2><div class="card" id="domains"></div>
 <h2>Feature usage · last 30 days</h2><div class="card"><table><thead><tr><th>Feature</th><th>Requests</th></tr></thead><tbody id="types"></tbody></table></div>
 <h2>Daily activity · last 14 days</h2><div class="card"><table><thead><tr><th>Date</th><th>Page views</th><th>AI analyses</th><th>Catalogue searches</th><th>Voice requests</th></tr></thead><tbody id="daily"></tbody></table></div>
-<p class="muted" id="privacy"></p><p><a href="/admin/departments">Department prescription ranking</a> · <a href="/admin/analytics/export.csv">Download aggregate CSV</a> · <a href="/">Open RxDesk</a></p></main>
+<p class="muted" id="privacy"></p><p><a href="/admin/analysis-cases">Saved clinical analysis cases</a> · <a href="/admin/departments">Department prescription ranking</a> · <a href="/admin/analytics/export.csv">Download aggregate CSV</a> · <a href="/">Open RxDesk</a></p></main>
 <script>
 const data = """ + payload + r""";
 const t=data.totals;
@@ -1483,7 +1545,7 @@ def home():
   document.getElementById("rxPdfButton").addEventListener("click",async function(){
    var button=this,status=document.getElementById("rxPdfStatus");button.disabled=true;status.textContent="Saving prescription securely...";
    var analysis=document.getElementById("aiOutput");
-   var data={prescriptionId:prescriptionId,department:document.getElementById("rxDepartmentSelect").value,fields:getFields(),analysis:analysis?analysis.value:"",medicationRows:(window.rxDeskMedicationRows||[]).concat(getMedicines()),doseCalculationNotes:(window.rxDeskDoseNotes||[]).join("\n")};
+   var data={prescriptionId:prescriptionId,analysisCaseId:window.rxDeskAnalysisCaseId||"",department:document.getElementById("rxDepartmentSelect").value,fields:getFields(),analysis:analysis?analysis.value:"",medicationRows:(window.rxDeskMedicationRows||[]).concat(getMedicines()),doseCalculationNotes:(window.rxDeskDoseNotes||[]).join("\n")};
    var token=document.getElementById("rxClinicalToken").value;
    try{
     var saved=await fetch("/api/prescriptions",{method:"POST",headers:{"Content-Type":"application/json","X-RxDesk-Clinical-Token":token},body:JSON.stringify(data)});
@@ -1706,7 +1768,165 @@ def home():
 })();
 </script>
 """
-    html = html.replace("</body>", analytics_notice + patient_history_ui + visual_camera_ui + structured_report_ui + dose_calculator_ui + pdf_download_ui + emergency_triage_ui + "</body>")
+    analysis_storage_ui = r"""
+<style>
+#rxClinicalCaseStorage{margin:14px 0;padding:14px 16px;border:1px solid #bfd4e8;border-left:4px solid #176b9b;border-radius:11px;background:#f5f9fd;color:#1d2939}
+#rxClinicalCaseStorage h3{margin:0 0 5px;color:#164b63;font:750 15px system-ui}
+#rxClinicalCaseStorage p{margin:5px 0 10px;font:12px/1.5 system-ui;color:#526273}
+#rxClinicalCaseStorage #rxClinicalToken{display:block;width:100%;max-width:420px;box-sizing:border-box;padding:10px;margin:6px 0 10px;border:1px solid #9aabba;border-radius:8px;background:#fff}
+#rxClinicalCaseConsent{display:flex;align-items:flex-start;gap:8px;font:12px/1.45 system-ui;color:#344054}
+#rxClinicalCaseConsent input{width:auto;margin:2px 0 0}
+#rxClinicalCaseSaveStatus{display:block;margin-top:8px;font:12px/1.5 system-ui;color:#43556a}
+#rxClinicalCaseLink{display:inline-block;margin-top:6px;font:650 12px system-ui;color:#175b9c}
+</style>
+<script>
+(function(){
+ function clean(v){return String(v==null?"":v).replace(/\s+/g," ").trim();}
+ function makeUuid(){
+  if(window.crypto&&typeof window.crypto.randomUUID==="function")return window.crypto.randomUUID();
+  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g,function(c){var n=Math.random()*16|0;return (c==="x"?n:(n&3|8)).toString(16);});
+ }
+ function labelOf(el){
+  var parts=[];
+  if(el.id){
+   var lab=document.querySelector('label[for="'+CSS.escape(el.id)+'"]');
+   if(lab)parts.push(lab.innerText);
+  }
+  var wrap=el.closest("label");if(wrap)parts.push(wrap.innerText);
+  var parent=el.parentElement;if(parent){var lab2=parent.querySelector("label");if(lab2)parts.push(lab2.innerText);}
+  parts.push(el.getAttribute("aria-label"),el.getAttribute("placeholder"),el.name,el.id);
+  return clean(parts.filter(Boolean).join(" ")).toLowerCase();
+ }
+ function controls(){
+  return Array.from(document.querySelectorAll("input,textarea,select")).filter(function(el){
+   var type=(el.type||"").toLowerCase();
+   return !["password","file","hidden","button","submit","reset"].includes(type)&&el.id!=="rxClinicalToken"&&!el.disabled;
+  });
+ }
+ function val(id){var el=document.getElementById(id);return el?clean(el.value):"";}
+ function firstValue(pattern){
+  var el=controls().find(function(item){return pattern.test(labelOf(item))&&clean(item.value);});
+  return el?clean(el.value):"";
+ }
+ function captureSnapshot(){
+  var socialConsent=document.getElementById("rxph_share_social_context");
+  return controls().filter(function(el){
+   var key=el.dataset.rxHistoryKey||"";
+   if((key==="monthly_income"||key==="dependants")&&!(socialConsent&&socialConsent.checked))return false;
+   return true;
+  }).map(function(el){
+   var type=(el.type||el.tagName||"").toLowerCase();
+   var value=(type==="checkbox"||type==="radio")?{checked:!!el.checked,value:el.value}:el.value;
+   return {id:el.id||"",name:el.name||"",label:labelOf(el),type:type,value:value};
+  });
+ }
+ function generatedText(id){
+  var el=document.getElementById(id);
+  return el?clean(el.innerText||el.textContent||""):"";
+ }
+ function renderMatches(matches){
+  var box=document.getElementById("referenceMatches");
+  if(!box)return;
+  box.replaceChildren();
+  (matches||[]).forEach(function(m){
+   var card=document.createElement("div");card.className="alert";card.style.margin="8px 0";
+   var title=document.createElement("strong");title.textContent=(m.diagnosis||"Workbook match")+" · Row "+(m.source_row||"");card.appendChild(title);
+   [["Symptoms",m.symptoms],["Investigations",m.investigation],["Treatment reference",m.treatment]].forEach(function(pair){
+    if(pair[1]){var p=document.createElement("p");p.textContent=pair[0]+": "+pair[1];card.appendChild(p);}
+   });
+   box.appendChild(card);
+  });
+  if(!matches||!matches.length){var p=document.createElement("p");p.className="hint";p.textContent="No close workbook match was retrieved. This does not exclude a diagnosis.";box.appendChild(p);}
+ }
+ function install(){
+  var button=document.getElementById("analyze")||Array.from(document.querySelectorAll("button")).find(function(b){return /analy[sz]e.*(sign|symptom|presentation)|analyse presentation/i.test(clean(b.innerText));});
+  var token=document.getElementById("rxClinicalToken");
+  if(!button||!token)return false;
+  if(button.dataset.rxClinicalCaseStorageInstalled==="true")return true;
+  var tokenLabel=document.querySelector('label[for="rxClinicalToken"]');
+  var panel=document.createElement("section");panel.id="rxClinicalCaseStorage";
+  panel.innerHTML='<h3>Securely save this clinical case</h3><p>After analysis, RxDesk will encrypt and store the form entries, clinical context, workbook matches, triage findings and AI-generated draft. The original audio and uploaded image file are not retained.</p><div id="rxClinicalCaseKeyField"></div><label id="rxClinicalCaseConsent"><input id="rxClinicalCaseConsentCheck" type="checkbox"><span>I confirm I am authorised to store this clinical information and have provided the patient notice and obtained any consent required by my institution.</span></label><span id="rxClinicalCaseSaveStatus" role="status">Enter the clinical storage key and confirm authorisation before analysing.</span><a id="rxClinicalCaseLink" hidden></a>';
+  var keyField=panel.querySelector("#rxClinicalCaseKeyField");
+  if(tokenLabel){tokenLabel.textContent="Clinical storage access key (required)";keyField.appendChild(tokenLabel);}
+  else{var label=document.createElement("label");label.htmlFor="rxClinicalToken";label.textContent="Clinical storage access key (required)";keyField.appendChild(label);}
+  token.placeholder="Enter the access key supplied by your administrator";
+  keyField.appendChild(token);
+  var actions=button.closest(".actions")||button.parentElement||button;
+  actions.parentNode.insertBefore(panel,actions);
+  if(!window.rxDeskAnalysisCaseId)window.rxDeskAnalysisCaseId=makeUuid();
+
+  button.onclick=async function(){
+   var status=document.getElementById("rxClinicalCaseSaveStatus");
+   var link=document.getElementById("rxClinicalCaseLink");
+   var accessKey=token.value||"";
+   if(!accessKey.trim()){status.textContent="Enter the clinical storage access key above first.";token.focus();return;}
+   if(!document.getElementById("rxClinicalCaseConsentCheck").checked){status.textContent="Confirm authorisation and the required patient notice/consent before saving this case.";return;}
+   var snapshot=captureSnapshot();
+   var transcript=val("transcript")||firstValue(/patient presentation|presenting complaint|chief complaint|symptom|clinical presentation/i);
+   var age=val("age")||firstValue(/^age\b/),sex=val("sex")||firstValue(/\bsex\b|gender/);
+   var history=val("history")||firstValue(/past history|medical history|allergies/);
+   var hpi=val("hpi")||firstValue(/history of present illness|hpi/);
+   var exam=val("exam")||firstValue(/examination|physical findings|clinical signs/);
+   var symptoms=firstValue(/symptom|complaint|presenting problem/)||transcript;
+   var signs=firstValue(/signs|examination|physical findings/);
+   var presentation=[transcript,hpi].filter(Boolean).join("\n\n");
+   var caseId=window.rxDeskAnalysisCaseId||makeUuid();window.rxDeskAnalysisCaseId=caseId;
+   var runId=makeUuid();
+   var context={
+     patient_details:{age:age,sex:sex},
+    clinician_assessment:{hpi:hpi,history:history,examination:exam,working_diagnosis:val("diagnosis")||firstValue(/working diagnosis|diagnosis/),investigations_plan:val("investigations")||firstValue(/investigation|plan/),advice_follow_up:val("advice")||firstValue(/advice|follow.?up/)},
+    vitals:{blood_pressure:val("bp")||firstValue(/blood pressure|\bbp\b/),pulse:val("pulse")||firstValue(/pulse/),temperature:val("temp")||firstValue(/temperature/),spo2:val("spo2")||firstValue(/spo2|oxygen saturation/),respiratory_rate:firstValue(/respiratory rate/),weight:firstValue(/weight/)},
+    patient_history:window.rxDeskPatientHistory||{},
+    medication_fields:snapshot.filter(function(x){return /medicine|medication|drug|dose|route|frequency|duration/.test(x.label);}),
+
+    generated_before_analysis:{safety_review:generatedText("reviewout"),visual_assessment:window.rxDeskVisualFindings||"",dose_calculation:generatedText("rxDoseOutput"),dose_table:generatedText("rxDoseTable"),iv_calculation:generatedText("rxIVOutput"),bsa_calculation:generatedText("rxBSAOutput")}
+   };
+   var features={symptoms:symptoms,signs:signs,presentation:presentation,history:history,onset:firstValue(/onset/),duration:firstValue(/duration|course/)};
+   button.disabled=true;status.textContent="Running analysis and saving the complete encrypted case…";link.hidden=true;
+   var output=document.getElementById("aiOutput");if(output)output.value="";
+   var matches=document.getElementById("referenceMatches");if(matches)matches.replaceChildren();
+   try{
+    var response=await fetch("/api/analyze",{method:"POST",headers:{"Content-Type":"application/json","X-RxDesk-Clinical-Token":accessKey},body:JSON.stringify({analysis_case_id:caseId,analysis_run_id:runId,presentation:presentation,features:features,context:context,patient_history:window.rxDeskPatientHistory||{},case_snapshot:snapshot})});
+    var data=await response.json();
+    if(data.analysis&&output)output.value=data.analysis;
+    renderMatches(data.matches||[]);
+    if(!response.ok||!data.case_saved){
+     status.textContent=data.case_save_error||data.error||"Analysis was not saved. Do not close this page until storage is working.";
+     if(data.analysis)status.textContent="AI draft generated, but the case was NOT saved. "+status.textContent;
+     return;
+    }
+    window.rxDeskAnalysisCaseId=data.analysis_case_id;
+    status.textContent="Complete case securely saved · "+data.analysis_run_count+" analysis run(s) · "+(data.ai_enabled?"AI draft ready for clinician review.":"AI service is not configured; only the local result was saved.");
+    link.href="/admin/analysis-cases/"+encodeURIComponent(data.analysis_case_id);
+    link.textContent="Open encrypted case record (admin)";
+    link.hidden=false;
+   }catch(error){
+    status.textContent="Analysis/storage error: "+(error.message||"Please retry. The case is not confirmed saved.");
+   }finally{button.disabled=false;}
+  };
+  button.dataset.rxClinicalCaseStorageInstalled="true";
+  var reset=document.getElementById("reset");
+  if(reset&&!reset.dataset.rxClinicalCaseResetInstalled){
+   reset.addEventListener("click",function(){
+    window.setTimeout(function(){
+     if(!val("transcript")&&!val("pname")&&!val("mobile")){window.rxDeskAnalysisCaseId=makeUuid();var status=document.getElementById("rxClinicalCaseSaveStatus");if(status)status.textContent="New encounter. Enter the clinical storage key and confirm authorisation.";}
+    },0);
+   });
+   reset.dataset.rxClinicalCaseResetInstalled="true";
+  }
+  return true;
+ }
+ function start(){
+  if(install())return;
+  var observer=new MutationObserver(function(){if(install())observer.disconnect();});
+  observer.observe(document.body,{childList:true,subtree:true});
+  window.setTimeout(function(){observer.disconnect();},15000);
+ }
+ if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",start);else start();
+})();
+</script>
+"""
+    html = html.replace("</body>", analytics_notice + patient_history_ui + visual_camera_ui + structured_report_ui + dose_calculator_ui + pdf_download_ui + emergency_triage_ui + analysis_storage_ui + "</body>")
 
     return Response(html, mimetype="text/html")
 
@@ -1949,11 +2169,73 @@ def transcribe():
         return jsonify(error=f"Could not reach transcription service: {exc}"), 502
 
 
+def _analysis_response_with_case(payload, presentation, features, patient_history, context, analysis_text, matches, triage, ai_enabled):
+    response_data = {
+        "analysis": analysis_text,
+        "matches": matches,
+        "reference_status": REFERENCE_STATUS,
+        "ai_enabled": ai_enabled,
+        "triage": triage,
+    }
+    # Internal callers (for example the WhatsApp webhook) retain their existing
+    # flow. The protected browser endpoint stores a complete encrypted case.
+    if request.path != "/api/analyze" or request.method != "POST":
+        return jsonify(response_data)
+
+    submitted_snapshot = payload.get("case_snapshot")
+    if not isinstance(submitted_snapshot, (dict, list)):
+        submitted_snapshot = {}
+    case_payload = {
+        "analysis_case_id": payload.get("analysis_case_id"),
+        "analysis_run_id": payload.get("analysis_run_id"),
+        "input": {
+            "original_request": {
+                key: value for key, value in payload.items()
+                if key not in {"analysis_case_id", "analysis_run_id", "case_snapshot"}
+            },
+            "presentation": presentation,
+            "features": features,
+            "patient_history": patient_history,
+            "context": context,
+            "form_snapshot": submitted_snapshot,
+        },
+        "generated": {
+            "analysis": analysis_text,
+            "matches": matches,
+            "reference_status": REFERENCE_STATUS,
+            "ai_enabled": ai_enabled,
+            "triage": triage,
+        },
+    }
+    try:
+        stored = save_analysis_case(case_payload)
+        response_data.update({
+            "case_saved": True,
+            "analysis_case_id": stored["analysis_case_id"],
+            "analysis_run_count": stored["analysis_run_count"],
+        })
+        return jsonify(response_data)
+    except Exception:
+        app.logger.exception("Encrypted clinical analysis case storage failed")
+        response_data.update({
+            "case_saved": False,
+            "case_save_error": "The analysis was generated but the full clinical case was NOT saved. Check the dedicated clinical database and encryption settings before proceeding.",
+            "analysis_case_id": payload.get("analysis_case_id", ""),
+        })
+        return jsonify(response_data), 503
+
+
 @app.post("/api/analyze")
 def analyze():
+    if request.path == "/api/analyze" and request.method == "POST":
+        auth_error = _clinical_write_auth_response()
+        if auth_error:
+            return auth_error
     payload = request.get_json(silent=True) or {}
-    presentation = clean(payload.get("presentation"), 12000)
+    presentation = clean(payload.get("presentation") or payload.get("transcript"), 12000)
     features = payload.get("features") or {}
+    if not isinstance(features, dict):
+        features = {}
     features = {
         "symptoms": clean(features.get("symptoms"), 5000),
         "signs": clean(features.get("signs"), 5000),
@@ -1963,6 +2245,8 @@ def analyze():
         "duration": clean(features.get("duration"), 300),
     }
     context = payload.get("context") or {}
+    if not isinstance(context, dict):
+        context = {"clinician_context": str(context)[:12000]}
     raw_patient_history = payload.get("patient_history") or {}
     if not isinstance(raw_patient_history, dict):
         raw_patient_history = {}
@@ -2027,12 +2311,10 @@ def analyze():
     reference_context = "\n\n".join(match_context) if match_context else "No sufficiently matching workbook rows were retrieved."
 
     if not OPENAI_API_KEY:
-        return jsonify(
-            analysis="AI analysis is not configured on this server. The local catalogue search has still run. Add OPENAI_API_KEY in Render Environment to enable the language-model analysis. Do not treat catalogue matches as a diagnosis.",
-            matches=matches,
-            reference_status=REFERENCE_STATUS,
-            ai_enabled=False,
-            triage=triage,
+        analysis_text = "AI analysis is not configured on this server. The local catalogue search has still run. Add OPENAI_API_KEY in Render Environment to enable the language-model analysis. Do not treat catalogue matches as a diagnosis."
+        return _analysis_response_with_case(
+            payload, presentation, features, patient_history, context,
+            analysis_text, matches, triage, ai_enabled=False
         )
 
     system_prompt = """You are RxDesk's clinician-facing clinical reasoning and documentation assistant. You support a qualified clinician; you are not a substitute for clinical judgement, examination, local protocols or a licensed prescriber. Produce a practical, specific DRAFT even when a patient's story is incomplete. Never pretend missing information is known.
@@ -2113,7 +2395,10 @@ AI-GENERATED CLINICAL SUPPORT DRAFT — NOT A CONFIRMED DIAGNOSIS OR PRESCRIPTIO
         if not response.ok:
             return jsonify(error="AI provider error: " + response.text[:1000], matches=matches, triage=triage), 502
         analysis_text = response.json()["choices"][0]["message"]["content"]
-        return jsonify(analysis=analysis_text, matches=matches, reference_status=REFERENCE_STATUS, ai_enabled=True, triage=triage)
+        return _analysis_response_with_case(
+            payload, presentation, features, patient_history, context,
+            analysis_text, matches, triage, ai_enabled=True
+        )
     except (requests.RequestException, KeyError, IndexError, ValueError) as exc:
         return jsonify(error=f"AI analysis failed: {exc}", matches=matches, triage=triage), 502
 

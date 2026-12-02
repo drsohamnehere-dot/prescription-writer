@@ -46,11 +46,23 @@ The clinical database uses TLS and stores the complete JSON record as Fernet-enc
 
 ### Endpoints
 
-- `POST /api/prescriptions` — encrypt and save/upsert a prescription. Supply the clinical access token in `X-RxDesk-Clinical-Token`.
+- `POST /api/analyze` — requires the clinical access token; runs analysis and saves the complete submitted case plus generated result in the encrypted clinical database.
+- `POST /api/prescriptions` — encrypt and save/upsert a clinician-reviewed prescription, optionally linked to its analysis case. Supply the clinical access token in `X-RxDesk-Clinical-Token`.
+- `GET /admin/analysis-cases` — protected list of saved analysis cases (metadata only).
+- `GET /admin/analysis-cases/<case_id>` — protected retrieval/decryption of the complete form snapshot and analysis history.
 - `GET /admin/departments` — protected department ranking dashboard.
-- `GET /admin/departments/data` — protected aggregate counts.
-- `GET /admin/prescriptions/<prescription_id>` — protected retrieval/decryption of one complete record.
-- `GET /admin/analytics` — usage analytics dashboard.
+- `GET /admin/departments/data` — protected aggregate prescription counts.
+- `GET /admin/prescriptions/<prescription_id>` — protected retrieval/decryption of one complete prescription.
+- `GET /admin/analytics` — aggregate usage analytics dashboard.
+
+## Complete case capture when the clinician analyses
+
+- Before analysis, the clinician must enter the clinical storage access key and confirm they are authorised to store the information and have provided any patient notice/consent required by their institution.
+- On each successful `Analyse` action, RxDesk stores the form snapshot (patient-entered fields, typed or transcribed presentation, vitals, examination, history, medicines and clinician notes) and the generated output (AI draft, workbook matches, triage flags and reference status) in `rxdesk_clinical.analysis_cases`.
+- The case payload is encrypted with the same application-level Fernet key as prescription records. Repeated analyses within the same encounter append another run to that case record. The final prescription payload stores the related analysis case ID.
+- The original audio recording and uploaded clinical image file are not stored. The transcript and any generated image-assessment text are included in the encrypted case record.
+- Patient identifiers remain inside the encrypted clinical record; they are not sent to the AI model as part of the form snapshot and are not written to aggregate analytics tables.
+- The protected admin case list shows only case references and timestamps. Opening an individual case requires admin authentication. Do not enter real patient data until the institution has approved the deployment, consent/notice, access controls, audit process and backup/retention arrangements.
 
 ## Aggregate symptom and search trends
 
