@@ -67,8 +67,8 @@ def _claim_message(message_id: str) -> bool:
         row = conn.execute("""INSERT INTO rxdesk_clinical.whatsapp_events (message_id,status,updated_at)
             VALUES (%s,'processing',NOW()) ON CONFLICT (message_id) DO UPDATE
             SET status='processing',updated_at=NOW()
-            WHERE rxdesk_clinical.whatsapp_events.status='failed'
-               OR rxdesk_clinical.whatsapp_events.updated_at < NOW() - INTERVAL '5 minutes'
+            WHERE whatsapp_events.status='failed'
+               OR whatsapp_events.updated_at < NOW() - INTERVAL '5 minutes'
             RETURNING message_id""", (message_id,)).fetchone()
     return bool(row)
 
@@ -235,7 +235,12 @@ def register_whatsapp_routes(app, analyze_func, save_func, emergency_detector):
                                         continue
                                     text=match.group(1).strip()
                                 if not text: raise RuntimeError("No clinical presentation was received.")
-                                data=_run_analysis(app,analyze_func,text)
+                                flags=emergency_detector(text)
+                                if flags:
+                                    data={"analysis":"URGENT: possible emergency red-flag phrase detected. AI analysis was skipped to avoid delaying immediate clinical assessment. This is not a diagnosis or validated triage result.",
+                                          "triage":{"urgent":True,"red_flags":flags}}
+                                else:
+                                    data=_run_analysis(app,analyze_func,text)
                                 record_id=_save_draft(save_func,text,data,"doctor_submitted",None)
                                 _send_text(sender,_format_doctor_draft(record_id,None,data))
                                 success=True
@@ -266,7 +271,12 @@ def register_whatsapp_routes(app, analyze_func, save_func, emergency_detector):
                                 _send_text(sender,"Your consent is noted, but authorised doctor WhatsApp numbers are not configured. Please contact hospital reception.")
                                 success=True
                                 continue
-                            data=_run_analysis(app,analyze_func,text)
+                            flags=emergency_detector(text)
+                            if flags:
+                                data={"analysis":"URGENT: possible emergency red-flag phrase detected. AI analysis was skipped to avoid delaying immediate clinical assessment. This is not a diagnosis or validated triage result.",
+                                      "triage":{"urgent":True,"red_flags":flags}}
+                            else:
+                                data=_run_analysis(app,analyze_func,text)
                             record_id=_save_draft(save_func,text,data,"patient_submitted",sender)
                             for doctor in sorted(doctors):
                                 _send_text(doctor,_format_doctor_draft(record_id,sender,data))
