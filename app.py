@@ -29,6 +29,7 @@ OPENAI_VISION_MODEL = os.getenv("OPENAI_VISION_MODEL", "gpt-6.1-terra")
 ANALYTICS_DATABASE_URL = os.getenv("RXDESK_ANALYTICS_DATABASE_URL", "").strip()
 ANALYTICS_CONFIGURED_DATABASE_URL = ANALYTICS_DATABASE_URL
 CLINICAL_DATABASE_URL = os.getenv("RXDESK_CLINICAL_DATABASE_URL", "").strip()
+USE_CLINICAL_DATABASE_FOR_ANALYTICS = os.getenv("RXDESK_ANALYTICS_USE_CLINICAL_DATABASE", "").strip().lower() in {"1", "true", "yes"}
 _ACTIVE_ANALYTICS_DATABASE_URL = ""
 ANALYTICS_SQLITE_PATH = os.getenv("RXDESK_ANALYTICS_SQLITE_PATH", "/tmp/rxdesk_analytics.sqlite3")
 RXDESK_ADMIN_PASSWORD = os.getenv("RXDESK_ADMIN_PASSWORD", "")
@@ -98,9 +99,11 @@ def _clinical_domains(text):
 def _analytics_connection():
     """Use persistent PostgreSQL for analytics, preferring its own URL.
 
-    If the optional analytics URL is unavailable, use the dedicated RxDesk
-    clinical database but keep analytics in its separate rxdesk_analytics
-    schema. Never fall back silently to ephemeral SQLite on Render.
+    If the optional analytics URL is unavailable, use the clinical database
+    only when RXDESK_ANALYTICS_USE_CLINICAL_DATABASE=true. This opt-in protects
+    against accidentally sharing another project's database. Analytics remains
+    in the separate rxdesk_analytics schema. Never fall back silently to
+    ephemeral SQLite on Render.
     """
     global ANALYTICS_DATABASE_URL, _ACTIVE_ANALYTICS_DATABASE_URL
 
@@ -108,27 +111,25 @@ def _analytics_connection():
     for label, url in (
         ("active", _ACTIVE_ANALYTICS_DATABASE_URL),
         ("analytics", ANALYTICS_CONFIGURED_DATABASE_URL),
-        ("clinical", CLINICAL_DATABASE_URL),
+        ("clinical", CLINICAL_DATABASE_URL if USE_CLINICAL_DATABASE_FOR_ANALYTICS else ""),
     ):
         if url and url not in [item[1] for item in candidates]:
             candidates.append((label, url))
 
     if candidates:
         import psycopg
-        failures = []
         for label, url in candidates:
             try:
                 conn = psycopg.connect(url, connect_timeout=5, sslmode="require")
                 if label == "clinical":
                     app.logger.warning(
-                        "RxDesk analytics is using the separate rxdesk_analytics schema "
-                        "inside the dedicated RxDesk clinical PostgreSQL database."
+                        "RxDesk analytics is using the separately opted-in rxdesk_analytics "
+                        "schema inside the RxDesk clinical PostgreSQL database."
                     )
                 ANALYTICS_DATABASE_URL = url
                 _ACTIVE_ANALYTICS_DATABASE_URL = url
                 return conn
             except Exception:
-                failures.append(label)
                 app.logger.warning("RxDesk %s PostgreSQL connection failed.", label)
 
         # On production, do not quietly write to /tmp: that data disappears
@@ -136,7 +137,9 @@ def _analytics_connection():
         if os.getenv("RENDER"):
             raise RuntimeError(
                 "Persistent RxDesk analytics PostgreSQL is unavailable. "
-                "Check RXDESK_ANALYTICS_DATABASE_URL and RXDESK_CLINICAL_DATABASE_URL."
+                "Check RXDESK_ANALYTICS_DATABASE_URL. Clinical-database fallback "
+                "requires RXDESK_ANALYTICS_USE_CLINICAL_DATABASE=true and a dedicated "
+                "RxDesk database that is not shared with another project."
             )
         ANALYTICS_DATABASE_URL = ""
 
