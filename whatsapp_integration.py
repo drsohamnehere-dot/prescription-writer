@@ -96,6 +96,43 @@ def _send_text(to: str, text: str):
     if not response.ok:
         raise RuntimeError(f"WhatsApp message delivery failed (HTTP {response.status_code}).")
 
+def _send_doctor_template(to: str, record_id: str, priority: str):
+    """Send a low-PHI approved utility template; works outside the free-form window."""
+    token = _cfg("RXDESK_WHATSAPP_ACCESS_TOKEN")
+    phone_id = _cfg("RXDESK_WHATSAPP_PHONE_NUMBER_ID")
+    template_name = _cfg("RXDESK_WHATSAPP_DOCTOR_TEMPLATE_NAME")
+    language = _cfg("RXDESK_WHATSAPP_DOCTOR_TEMPLATE_LANGUAGE", "en")
+    if not token or not phone_id or not template_name:
+        raise RuntimeError("WhatsApp doctor notification template is not configured.")
+    base_url = _cfg("RXDESK_PUBLIC_BASE_URL", "https://prescription-writer.onrender.com").rstrip("/")
+    review_url = f"{base_url}/admin/prescriptions/{record_id}"
+    payload = {
+        "messaging_product": "whatsapp",
+        "to": _digits(to),
+        "type": "template",
+        "template": {
+            "name": template_name,
+            "language": {"code": language},
+            "components": [{
+                "type": "body",
+                "parameters": [
+                    {"type": "text", "text": record_id},
+                    {"type": "text", "text": priority[:60]},
+                    {"type": "text", "text": review_url},
+                ],
+            }],
+        },
+    }
+    response = requests.post(
+        f"https://graph.facebook.com/{_graph_version()}/{phone_id}/messages",
+        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+        json=payload,
+        timeout=25,
+    )
+    if not response.ok:
+        raise RuntimeError(f"WhatsApp doctor template delivery failed (HTTP {response.status_code}).")
+
+
 def _download_media(media_id: str):
     token = _cfg("RXDESK_WHATSAPP_ACCESS_TOKEN")
     if not token or not media_id:
@@ -282,8 +319,11 @@ def register_whatsapp_routes(app, analyze_func, save_func, emergency_detector):
                             else:
                                 data=_run_analysis(app,analyze_func,text)
                             record_id=_save_draft(save_func,text,data,"patient_submitted",sender)
+                            priority = "URGENT" if (data.get("triage") or {}).get("urgent") else "Routine"
+                            # Patient-originated alerts use an approved Utility template.
+                            # Do not send full clinical narratives to doctors over WhatsApp.
                             for doctor in sorted(doctors):
-                                _send_text(doctor,_format_doctor_draft(record_id,sender,data))
+                                _send_doctor_template(doctor, record_id, priority)
                             if (data.get("triage") or {}).get("urgent"):
                                 _send_text(sender,"Your message has been forwarded for urgent clinician review. Automated screening may miss emergencies. For severe illness, chest pain, breathing difficulty, stroke symptoms, heavy bleeding or loss of consciousness, call 112 or go to the nearest emergency department now.")
                             else:
