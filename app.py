@@ -19,6 +19,7 @@ from pathlib import Path
 import requests
 from flask import Flask, jsonify, Response, request, g
 from clinical_engine import REFERENCE_RECORDS, REFERENCE_STATUS, rank_reference, replace_reference_from_xlsx
+from department_store import DEPARTMENTS, department_counts, get_prescription, save_prescription
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 20 * 1024 * 1024
@@ -28,6 +29,7 @@ OPENAI_VISION_MODEL = os.getenv("OPENAI_VISION_MODEL", "gpt-6.1-terra")
 ANALYTICS_DATABASE_URL = os.getenv("RXDESK_ANALYTICS_DATABASE_URL", "").strip()
 ANALYTICS_SQLITE_PATH = os.getenv("RXDESK_ANALYTICS_SQLITE_PATH", "/tmp/rxdesk_analytics.sqlite3")
 RXDESK_ADMIN_PASSWORD = os.getenv("RXDESK_ADMIN_PASSWORD", "")
+RXDESK_CLINICAL_WRITE_TOKEN = os.getenv("RXDESK_CLINICAL_WRITE_TOKEN", "").strip()
 _ANALYTICS_READY = False
 _ANALYTICS_LOCK = threading.Lock()
 
@@ -457,6 +459,15 @@ def _persist_analytics_event(response):
     return response
 
 
+
+def _clinical_write_auth_response():
+    if not RXDESK_CLINICAL_WRITE_TOKEN:
+        return jsonify(error="Clinical storage is locked. Configure RXDESK_CLINICAL_WRITE_TOKEN in the server environment."), 503
+    supplied = request.headers.get("X-RxDesk-Clinical-Token", "")
+    if not hmac.compare_digest(supplied, RXDESK_CLINICAL_WRITE_TOKEN):
+        return jsonify(error="A valid clinical storage access key is required."), 401
+    return None
+
 def _admin_auth_response():
     if not RXDESK_ADMIN_PASSWORD:
         return Response(
@@ -562,6 +573,86 @@ def _analytics_snapshot():
         "alert_email_configured": _alert_email_configured(),
         "privacy": "Only feature counts and broad clinical domains are shown. Exact search text, patient names, contact details, raw narratives, audio, transcripts, and AI outputs are not stored in analytics."
     }
+
+
+@app.post("/api/prescriptions")
+def save_clinical_prescription():
+    auth_error = _clinical_write_auth_response()
+    if auth_error:
+        return auth_error
+    payload = request.get_json(silent=True) or {}
+    try:
+        result = save_prescription(payload)
+        return jsonify(result), 201
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
+    except Exception:
+        app.logger.exception("Encrypted clinical prescription storage failed")
+        return jsonify(error="Prescription could not be stored. No PDF was generated; check the dedicated clinical database and encryption settings."), 503
+
+
+@app.get("/admin/departments/data")
+def admin_department_data():
+    auth_error = _admin_auth_response()
+    if auth_error:
+        return auth_error
+    try:
+        return jsonify(department_counts())
+    except Exception:
+        app.logger.exception("Department prescription counts could not be loaded")
+        return jsonify(error="Department analytics are unavailable. Check clinical database configuration."), 503
+
+
+@app.get("/admin/departments")
+def admin_departments():
+    auth_error = _admin_auth_response()
+    if auth_error:
+        return auth_error
+    page = """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RxDesk Department Ranking</title><style>
+*{box-sizing:border-box}body{margin:0;background:#f3f6fa;color:#162538;font:15px system-ui,-apple-system,Segoe UI,Arial}
+header{background:#123b62;color:white;padding:22px max(18px,calc((100% - 1000px)/2))}
+main{max-width:1000px;margin:24px auto;padding:0 16px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px}
+.card{background:#fff;border:1px solid #e0e7ef;border-radius:12px;padding:16px}.metric{font-size:28px;font-weight:750;margin-top:6px}
+.muted{color:#66758a;font-size:13px}table{width:100%;border-collapse:collapse;background:#fff;border-radius:12px;overflow:hidden}
+th,td{text-align:left;padding:12px;border-bottom:1px solid #edf0f4}th{background:#f7f9fc}
+.notice{background:#fff7e8;border:1px solid #f0d7a4;padding:13px;border-radius:10px;margin:16px 0;font-size:13px;line-height:1.5}
+a{color:#175b9c}.rank{font-weight:750}.bar{height:9px;background:#2871ad;border-radius:8px}
+</style></head><body><header><h1>RxDesk · Department Ranking</h1><p>Prescription volume, ranked highest to lowest</p></header>
+<main><div class="notice">Department assignment is a reporting suggestion, not a clinical decision. Confirm the department when saving each prescription. Unclear records remain Unclassified and should be reviewed. This page displays counts only, never patient identifiers.</div>
+<div class="grid"><div class="card"><div class="muted">All stored prescriptions</div><div class="metric" id="total">—</div></div>
+<div class="card"><div class="muted">Stored in last 30 days</div><div class="metric" id="recent">—</div></div>
+<div class="card"><div class="muted">Clinical storage</div><div class="metric" style="font-size:16px" id="storage">—</div></div></div>
+<h2>Department priority ranking</h2><div class="card" style="padding:0;overflow:auto"><table><thead><tr><th>Rank</th><th>Department</th><th>Prescriptions</th><th>Share of total</th></tr></thead><tbody id="rows"><tr><td colspan="4">Loading…</td></tr></tbody></table></div>
+<p class="muted" id="rule"></p><p><a href="/admin/analytics">Back to usage analytics</a> · <a href="/">Open RxDesk</a></p></main>
+<script>
+(async function(){try{
+ const r=await fetch("/admin/departments/data",{cache:"no-store"});if(!r.ok)throw new Error("Dashboard unavailable (HTTP "+r.status+")");
+ const d=await r.json();document.getElementById("total").textContent=d.total_prescriptions.toLocaleString();
+ document.getElementById("recent").textContent=d.prescriptions_last_30_days.toLocaleString();
+ document.getElementById("storage").textContent=d.storage;
+ const max=Math.max(1,...d.departments.map(x=>x.prescriptions));
+ document.getElementById("rows").innerHTML=d.departments.map(x=>'<tr><td class="rank">'+x.rank+'</td><td>'+x.department+'</td><td><b>'+x.prescriptions.toLocaleString()+'</b></td><td><div class="bar" style="width:'+(x.prescriptions/max*100)+'%"></div></td></tr>').join("");
+ document.getElementById("rule").textContent=d.ranking;
+ }catch(e){document.getElementById("rows").innerHTML='<tr><td colspan="4">'+e.message+'</td></tr>';}})();
+</script></body></html>"""
+    return Response(page, mimetype="text/html")
+
+
+@app.get("/admin/prescriptions/<prescription_id>")
+def admin_get_prescription(prescription_id):
+    auth_error = _admin_auth_response()
+    if auth_error:
+        return auth_error
+    try:
+        return jsonify(get_prescription(prescription_id))
+    except LookupError:
+        return jsonify(error="Prescription not found."), 404
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
+    except Exception:
+        app.logger.exception("Encrypted prescription could not be retrieved")
+        return jsonify(error="Prescription could not be decrypted. Check the encryption key and database."), 503
 
 
 @app.post("/api/prescription.pdf")
@@ -1339,20 +1430,27 @@ def home():
   var anchor=document.getElementById("rxStructuredReport")||document.getElementById("aiOutput");
   if(!anchor)return;
   var panel=document.createElement("section");panel.id="rxPdfPanel";
-  panel.innerHTML='<h3>Short prescription PDF</h3><p>Generate a compact, printable prescription-pad PDF from the consultation. Review it carefully before signing.</p><button id="rxPdfButton" type="button">Download short prescription PDF</button><span id="rxPdfStatus" role="status"></span>';
+  panel.innerHTML='<h3>Save prescription and generate PDF</h3><p>Choose the department if known. RxDesk saves the record securely before generating the PDF. The department suggestion must be checked by the clinician.</p><label for="rxDepartmentSelect">Department</label><select id="rxDepartmentSelect" style="display:block;width:100%;max-width:420px;padding:10px;margin:6px 0 12px;border:1px solid #9aabba;border-radius:8px"><option value="">Auto-suggest from clinical fields (review required)</option><option>Medicine</option><option>Surgery</option><option>ENT</option><option>Ophthalmology</option><option>Orthopaedics</option><option>Paediatrics</option><option>Obstetrics &amp; Gynaecology</option><option>Radiology</option><option>Anaesthesia</option><option>Pathology</option><option>Microbiology</option></select><label for="rxClinicalToken">Clinical storage access key</label><input id="rxClinicalToken" type="password" autocomplete="off" placeholder="Enter the access key supplied by your administrator" style="display:block;width:100%;max-width:420px;padding:10px;margin:6px 0 12px;border:1px solid #9aabba;border-radius:8px"><button id="rxPdfButton" type="button">Save prescription &amp; download PDF</button><span id="rxPdfStatus" role="status"></span>';
   anchor.insertAdjacentElement("afterend",panel);
+  var prescriptionId=(window.crypto&&crypto.randomUUID)?crypto.randomUUID():"rx-"+Date.now()+"-"+Math.random().toString(16).slice(2);
   document.getElementById("rxPdfButton").addEventListener("click",async function(){
-   var button=this,status=document.getElementById("rxPdfStatus");button.disabled=true;status.textContent="Preparing PDF...";
+   var button=this,status=document.getElementById("rxPdfStatus");button.disabled=true;status.textContent="Saving prescription securely...";
    var analysis=document.getElementById("aiOutput");
-   var data={fields:getFields(),analysis:analysis?analysis.value:"",medicationRows:(window.rxDeskMedicationRows||[]).concat(getMedicines()),doseCalculationNotes:(window.rxDeskDoseNotes||[]).join("\n")};
+   var data={prescriptionId:prescriptionId,department:document.getElementById("rxDepartmentSelect").value,fields:getFields(),analysis:analysis?analysis.value:"",medicationRows:(window.rxDeskMedicationRows||[]).concat(getMedicines()),doseCalculationNotes:(window.rxDeskDoseNotes||[]).join("\n")};
+   var token=document.getElementById("rxClinicalToken").value;
    try{
+    var saved=await fetch("/api/prescriptions",{method:"POST",headers:{"Content-Type":"application/json","X-RxDesk-Clinical-Token":token},body:JSON.stringify(data)});
+    if(!saved.ok){var saveErr="Prescription storage failed.";try{var saveJson=await saved.json();saveErr=saveJson.error||saveErr;}catch(e){}throw new Error(saveErr);}
+    var savedData=await saved.json();
+    status.textContent="Saved as "+savedData.prescription_id+" · "+savedData.department+" ("+savedData.classification_source+"). Preparing PDF...";
     var response=await fetch("/api/prescription.pdf",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)});
     if(!response.ok){var msg="PDF generation failed.";try{var err=await response.json();msg=err.error||msg;}catch(e){}throw new Error(msg);}
     var blob=await response.blob(),url=URL.createObjectURL(blob),a=document.createElement("a");
     a.href=url;a.download=(response.headers.get("Content-Disposition")||"").match(/filename="([^"]+)"/)?.[1]||"RxDesk_Prescription.pdf";
     document.body.appendChild(a);a.click();a.remove();setTimeout(function(){URL.revokeObjectURL(url);},2000);
-    status.textContent="PDF downloaded. Review all details before signing.";
-   }catch(e){status.textContent=e.message||"Could not generate PDF.";}
+    status.textContent="Prescription stored in "+savedData.department+". PDF downloaded. Review all details before signing.";
+    prescriptionId=(window.crypto&&crypto.randomUUID)?crypto.randomUUID():"rx-"+Date.now()+"-"+Math.random().toString(16).slice(2);
+   }catch(e){status.textContent=e.message||"Could not save prescription or generate PDF.";}
    finally{button.disabled=false;}
   });
  }
