@@ -1432,7 +1432,8 @@ def home():
   var panel=document.createElement("section");panel.id="rxPdfPanel";
   panel.innerHTML='<h3>Save prescription and generate PDF</h3><p>Choose the department if known. RxDesk saves the record securely before generating the PDF. The department suggestion must be checked by the clinician.</p><label for="rxDepartmentSelect">Department</label><select id="rxDepartmentSelect" style="display:block;width:100%;max-width:420px;padding:10px;margin:6px 0 12px;border:1px solid #9aabba;border-radius:8px"><option value="">Auto-suggest from clinical fields (review required)</option><option>Medicine</option><option>Surgery</option><option>ENT</option><option>Ophthalmology</option><option>Orthopaedics</option><option>Paediatrics</option><option>Obstetrics &amp; Gynaecology</option><option>Radiology</option><option>Anaesthesia</option><option>Pathology</option><option>Microbiology</option></select><label for="rxClinicalToken">Clinical storage access key</label><input id="rxClinicalToken" type="password" autocomplete="off" placeholder="Enter the access key supplied by your administrator" style="display:block;width:100%;max-width:420px;padding:10px;margin:6px 0 12px;border:1px solid #9aabba;border-radius:8px"><button id="rxPdfButton" type="button">Save prescription &amp; download PDF</button><span id="rxPdfStatus" role="status"></span>';
   anchor.insertAdjacentElement("afterend",panel);
-  var prescriptionId=(window.crypto&&crypto.randomUUID)?crypto.randomUUID():"rx-"+Date.now()+"-"+Math.random().toString(16).slice(2);
+  function newRxPrescriptionId(){return (window.crypto&&crypto.randomUUID)?crypto.randomUUID():"xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g,function(c){var n=Math.random()*16|0;return (c==="x"?n:(n&3|8)).toString(16);});}
+  var prescriptionId=newRxPrescriptionId();
   document.getElementById("rxPdfButton").addEventListener("click",async function(){
    var button=this,status=document.getElementById("rxPdfStatus");button.disabled=true;status.textContent="Saving prescription securely...";
    var analysis=document.getElementById("aiOutput");
@@ -1449,7 +1450,7 @@ def home():
     a.href=url;a.download=(response.headers.get("Content-Disposition")||"").match(/filename="([^"]+)"/)?.[1]||"RxDesk_Prescription.pdf";
     document.body.appendChild(a);a.click();a.remove();setTimeout(function(){URL.revokeObjectURL(url);},2000);
     status.textContent="Prescription stored in "+savedData.department+". PDF downloaded. Review all details before signing.";
-    prescriptionId=(window.crypto&&crypto.randomUUID)?crypto.randomUUID():"rx-"+Date.now()+"-"+Math.random().toString(16).slice(2);
+    prescriptionId=newRxPrescriptionId();
    }catch(e){status.textContent=e.message||"Could not save prescription or generate PDF.";}
    finally{button.disabled=false;}
   });
