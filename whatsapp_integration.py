@@ -211,6 +211,12 @@ def register_whatsapp_routes(app, analyze_func, save_func, emergency_detector):
                         success=False
                         try:
                             kind=message.get("type","")
+                            doctors=_doctor_numbers()
+                            # Do not download or transcribe a patient's voice note before explicit consent.
+                            if kind=="audio" and sender not in doctors and not _has_consent(sender):
+                                _send_text(sender,"Welcome to RxDesk WhatsApp. If you continue, your voice note will be transcribed/processed by AI and shared with an authorised doctor for review. This is not an emergency service and no prescription is issued automatically. Reply YES to consent or STOP to opt out.")
+                                success=True
+                                continue
                             if kind=="text":
                                 text=str((message.get("text") or {}).get("body") or "").strip()
                             elif kind=="audio":
@@ -220,7 +226,6 @@ def register_whatsapp_routes(app, analyze_func, save_func, emergency_detector):
                                 success=True
                                 continue
 
-                            doctors=_doctor_numbers()
                             if sender in doctors:
                                 if kind=="text":
                                     match=re.match(r"^\s*(?:DRAFT|ANALYZE)\s*[:\-]?\s*(.+)$",text,flags=re.I|re.S)
