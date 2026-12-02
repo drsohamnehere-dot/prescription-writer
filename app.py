@@ -1218,6 +1218,14 @@ def home():
   var ageField=candidates.find(function(x){return /(^|[^a-z])age([^a-z]|$)/.test((x.name+" "+x.id+" "+(x.placeholder||"")).toLowerCase());});
   if(weightField&&weightField.value)byId("rxDoseWeight").value=weightField.value;
   if(ageField&&ageField.value)byId("rxDoseAge").value=ageField.value;
+  // Keep the calculator linked to structured patient particulars as the clinician enters them.
+  var structuredWeight=byId("rxph_weight_kg"),structuredAge=byId("rxph_age");
+  function syncPatientDoseInputs(){
+   if(structuredWeight&&structuredWeight.value)byId("rxDoseWeight").value=structuredWeight.value;
+   if(structuredAge&&structuredAge.value)byId("rxDoseAge").value=structuredAge.value;
+   byId("rxDoseAddBtn").disabled=true;window.rxDeskLastDose=null;
+  }
+  [structuredWeight,structuredAge].forEach(function(field){if(field){field.addEventListener("input",syncPatientDoseInputs);field.addEventListener("change",syncPatientDoseInputs);}});
 
   byId("rxDoseBasis").addEventListener("change",function(){
    var mode=val("rxDoseBasis");
