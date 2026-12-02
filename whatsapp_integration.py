@@ -107,7 +107,9 @@ def _download_media(media_id: str):
     media_url = str(info.get("url") or "")
     parsed = urlparse(media_url)
     host = (parsed.hostname or "").lower()
-    if parsed.scheme != "https" or not host.endswith(("fbcdn.net","fbsbx.com","facebook.com")):
+    trusted_media_host = any(host == domain or host.endswith("." + domain)
+                             for domain in ("fbcdn.net", "fbsbx.com", "facebook.com"))
+    if parsed.scheme != "https" or not trusted_media_host:
         raise RuntimeError("WhatsApp returned an unexpected media URL.")
     media = requests.get(media_url, headers=headers, timeout=60, stream=True)
     media.raise_for_status()
