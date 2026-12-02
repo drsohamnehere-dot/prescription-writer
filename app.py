@@ -705,7 +705,7 @@ a{color:#175b9c}button{background:#175b9c;color:white;border:0;border-radius:8px
 <div class="grid" id="metrics"></div><h2>Most queried clinical domains · last 30 days</h2><div class="card" id="domains"></div>
 <h2>Feature usage · last 30 days</h2><div class="card"><table><thead><tr><th>Feature</th><th>Requests</th></tr></thead><tbody id="types"></tbody></table></div>
 <h2>Daily activity · last 14 days</h2><div class="card"><table><thead><tr><th>Date</th><th>Page views</th><th>AI analyses</th><th>Catalogue searches</th><th>Voice requests</th></tr></thead><tbody id="daily"></tbody></table></div>
-<p class="muted" id="privacy"></p><p><a href="/admin/analytics/export.csv">Download aggregate CSV</a> · <a href="/">Open RxDesk</a></p></main>
+<p class="muted" id="privacy"></p><p><a href="/admin/departments">Department prescription ranking</a> · <a href="/admin/analytics/export.csv">Download aggregate CSV</a> · <a href="/">Open RxDesk</a></p></main>
 <script>
 const data = """ + payload + r""";
 const t=data.totals;
