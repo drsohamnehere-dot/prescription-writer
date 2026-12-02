@@ -19,7 +19,7 @@ from pathlib import Path
 import requests
 from flask import Flask, jsonify, Response, request, g
 from clinical_engine import REFERENCE_RECORDS, REFERENCE_STATUS, rank_reference, replace_reference_from_xlsx
-from department_store import DEPARTMENTS, department_counts, get_prescription, save_prescription
+from department_store import (DEPARTMENTS, department_counts, get_prescription, save_prescription, save_analysis_case, get_analysis_case, list_analysis_cases)
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 20 * 1024 * 1024
@@ -666,7 +666,7 @@ a{color:#175b9c}.rank{font-weight:750}.bar{height:9px;background:#2871ad;border-
 <div class="card"><div class="muted">Stored in last 30 days</div><div class="metric" id="recent">—</div></div>
 <div class="card"><div class="muted">Clinical storage</div><div class="metric" style="font-size:16px" id="storage">—</div></div></div>
 <h2>Department priority ranking</h2><div class="card" style="padding:0;overflow:auto"><table><thead><tr><th>Rank</th><th>Department</th><th>Prescriptions</th><th>Share of total</th></tr></thead><tbody id="rows"><tr><td colspan="4">Loading…</td></tr></tbody></table></div>
-<p class="muted" id="rule"></p><p><a href="/admin/analytics">Back to usage analytics</a> · <a href="/">Open RxDesk</a></p></main>
+<p class="muted" id="rule"></p><p><a href="/admin/analysis-cases">Saved clinical analysis cases</a> · <a href="/admin/analytics">Back to usage analytics</a> · <a href="/">Open RxDesk</a></p></main>
 <script>
 (async function(){try{
  const r=await fetch("/admin/departments/data",{cache:"no-store"});if(!r.ok)throw new Error("Dashboard unavailable (HTTP "+r.status+")");
@@ -751,7 +751,7 @@ a{color:#175b9c}button{background:#175b9c;color:white;border:0;border-radius:8px
 <div class="grid" id="metrics"></div><h2>Most queried clinical domains · last 30 days</h2><div class="card" id="domains"></div>
 <h2>Feature usage · last 30 days</h2><div class="card"><table><thead><tr><th>Feature</th><th>Requests</th></tr></thead><tbody id="types"></tbody></table></div>
 <h2>Daily activity · last 14 days</h2><div class="card"><table><thead><tr><th>Date</th><th>Page views</th><th>AI analyses</th><th>Catalogue searches</th><th>Voice requests</th></tr></thead><tbody id="daily"></tbody></table></div>
-<p class="muted" id="privacy"></p><p><a href="/admin/departments">Department prescription ranking</a> · <a href="/admin/analytics/export.csv">Download aggregate CSV</a> · <a href="/">Open RxDesk</a></p></main>
+<p class="muted" id="privacy"></p><p><a href="/admin/analysis-cases">Saved clinical analysis cases</a> · <a href="/admin/departments">Department prescription ranking</a> · <a href="/admin/analytics/export.csv">Download aggregate CSV</a> · <a href="/">Open RxDesk</a></p></main>
 <script>
 const data = """ + payload + r""";
 const t=data.totals;
