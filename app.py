@@ -1545,7 +1545,7 @@ def home():
   document.getElementById("rxPdfButton").addEventListener("click",async function(){
    var button=this,status=document.getElementById("rxPdfStatus");button.disabled=true;status.textContent="Saving prescription securely...";
    var analysis=document.getElementById("aiOutput");
-   var data={prescriptionId:prescriptionId,department:document.getElementById("rxDepartmentSelect").value,fields:getFields(),analysis:analysis?analysis.value:"",medicationRows:(window.rxDeskMedicationRows||[]).concat(getMedicines()),doseCalculationNotes:(window.rxDeskDoseNotes||[]).join("\n")};
+   var data={prescriptionId:prescriptionId,analysisCaseId:window.rxDeskAnalysisCaseId||"",department:document.getElementById("rxDepartmentSelect").value,fields:getFields(),analysis:analysis?analysis.value:"",medicationRows:(window.rxDeskMedicationRows||[]).concat(getMedicines()),doseCalculationNotes:(window.rxDeskDoseNotes||[]).join("\n")};
    var token=document.getElementById("rxClinicalToken").value;
    try{
     var saved=await fetch("/api/prescriptions",{method:"POST",headers:{"Content-Type":"application/json","X-RxDesk-Clinical-Token":token},body:JSON.stringify(data)});
