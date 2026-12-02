@@ -152,7 +152,7 @@ def _run_analysis(app, analyze_func, presentation: str) -> dict:
             response = result
         response = app.make_response(response)
         data = response.get_json(silent=True) or {}
-        if int(status) >= 400 or not data.get("analysis"):
+        if int(status) >= 400 or not data.get("analysis") or data.get("ai_enabled") is False:
             raise RuntimeError(data.get("error") or "RxDesk analysis could not create a draft.")
         return data
 
