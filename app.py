@@ -1768,7 +1768,164 @@ def home():
 })();
 </script>
 """
-    html = html.replace("</body>", analytics_notice + patient_history_ui + visual_camera_ui + structured_report_ui + dose_calculator_ui + pdf_download_ui + emergency_triage_ui + "</body>")
+    analysis_storage_ui = r"""
+<style>
+#rxClinicalCaseStorage{margin:14px 0;padding:14px 16px;border:1px solid #bfd4e8;border-left:4px solid #176b9b;border-radius:11px;background:#f5f9fd;color:#1d2939}
+#rxClinicalCaseStorage h3{margin:0 0 5px;color:#164b63;font:750 15px system-ui}
+#rxClinicalCaseStorage p{margin:5px 0 10px;font:12px/1.5 system-ui;color:#526273}
+#rxClinicalCaseStorage #rxClinicalToken{display:block;width:100%;max-width:420px;box-sizing:border-box;padding:10px;margin:6px 0 10px;border:1px solid #9aabba;border-radius:8px;background:#fff}
+#rxClinicalCaseConsent{display:flex;align-items:flex-start;gap:8px;font:12px/1.45 system-ui;color:#344054}
+#rxClinicalCaseConsent input{width:auto;margin:2px 0 0}
+#rxClinicalCaseSaveStatus{display:block;margin-top:8px;font:12px/1.5 system-ui;color:#43556a}
+#rxClinicalCaseLink{display:inline-block;margin-top:6px;font:650 12px system-ui;color:#175b9c}
+</style>
+<script>
+(function(){
+ function clean(v){return String(v==null?"":v).replace(/\s+/g," ").trim();}
+ function makeUuid(){
+  if(window.crypto&&typeof window.crypto.randomUUID==="function")return window.crypto.randomUUID();
+  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g,function(c){var n=Math.random()*16|0;return (c==="x"?n:(n&3|8)).toString(16);});
+ }
+ function labelOf(el){
+  var parts=[];
+  if(el.id){
+   var lab=document.querySelector('label[for="'+CSS.escape(el.id)+'"]');
+   if(lab)parts.push(lab.innerText);
+  }
+  var wrap=el.closest("label");if(wrap)parts.push(wrap.innerText);
+  var parent=el.parentElement;if(parent){var lab2=parent.querySelector("label");if(lab2)parts.push(lab2.innerText);}
+  parts.push(el.getAttribute("aria-label"),el.getAttribute("placeholder"),el.name,el.id);
+  return clean(parts.filter(Boolean).join(" ")).toLowerCase();
+ }
+ function controls(){
+  return Array.from(document.querySelectorAll("input,textarea,select")).filter(function(el){
+   var type=(el.type||"").toLowerCase();
+   return !["password","file","hidden","button","submit","reset"].includes(type)&&el.id!=="rxClinicalToken"&&!el.disabled;
+  });
+ }
+ function val(id){var el=document.getElementById(id);return el?clean(el.value):"";}
+ function firstValue(pattern){
+  var el=controls().find(function(item){return pattern.test(labelOf(item))&&clean(item.value);});
+  return el?clean(el.value):"";
+ }
+ function captureSnapshot(){
+  var socialConsent=document.getElementById("rxph_share_social_context");
+  return controls().filter(function(el){
+   var key=el.dataset.rxHistoryKey||"";
+   if((key==="monthly_income"||key==="dependants")&&!(socialConsent&&socialConsent.checked))return false;
+   return true;
+  }).map(function(el){
+   var type=(el.type||el.tagName||"").toLowerCase();
+   var value=(type==="checkbox"||type==="radio")?{checked:!!el.checked,value:el.value}:el.value;
+   return {id:el.id||"",name:el.name||"",label:labelOf(el),type:type,value:value};
+  });
+ }
+ function generatedText(id){
+  var el=document.getElementById(id);
+  return el?clean(el.innerText||el.textContent||""):"";
+ }
+ function renderMatches(matches){
+  var box=document.getElementById("referenceMatches");
+  if(!box)return;
+  box.replaceChildren();
+  (matches||[]).forEach(function(m){
+   var card=document.createElement("div");card.className="alert";card.style.margin="8px 0";
+   var title=document.createElement("strong");title.textContent=(m.diagnosis||"Workbook match")+" · Row "+(m.source_row||"");card.appendChild(title);
+   [["Symptoms",m.symptoms],["Investigations",m.investigation],["Treatment reference",m.treatment]].forEach(function(pair){
+    if(pair[1]){var p=document.createElement("p");p.textContent=pair[0]+": "+pair[1];card.appendChild(p);}
+   });
+   box.appendChild(card);
+  });
+  if(!matches||!matches.length){var p=document.createElement("p");p.className="hint";p.textContent="No close workbook match was retrieved. This does not exclude a diagnosis.";box.appendChild(p);}
+ }
+ function install(){
+  var button=document.getElementById("analyze")||Array.from(document.querySelectorAll("button")).find(function(b){return /analy[sz]e.*(sign|symptom|presentation)|analyse presentation/i.test(clean(b.innerText));});
+  var token=document.getElementById("rxClinicalToken");
+  if(!button||!token)return false;
+  if(button.dataset.rxClinicalCaseStorageInstalled==="true")return true;
+  var tokenLabel=document.querySelector('label[for="rxClinicalToken"]');
+  var panel=document.createElement("section");panel.id="rxClinicalCaseStorage";
+  panel.innerHTML='<h3>Securely save this clinical case</h3><p>After analysis, RxDesk will encrypt and store the form entries, clinical context, workbook matches, triage findings and AI-generated draft. The original audio and uploaded image file are not retained.</p><div id="rxClinicalCaseKeyField"></div><label id="rxClinicalCaseConsent"><input id="rxClinicalCaseConsentCheck" type="checkbox"><span>I confirm I am authorised to store this clinical information and have provided the patient notice and obtained any consent required by my institution.</span></label><span id="rxClinicalCaseSaveStatus" role="status">Enter the clinical storage key and confirm authorisation before analysing.</span><a id="rxClinicalCaseLink" hidden></a>';
+  var keyField=panel.querySelector("#rxClinicalCaseKeyField");
+  if(tokenLabel){tokenLabel.textContent="Clinical storage access key (required)";keyField.appendChild(tokenLabel);}
+  else{var label=document.createElement("label");label.htmlFor="rxClinicalToken";label.textContent="Clinical storage access key (required)";keyField.appendChild(label);}
+  token.placeholder="Enter the access key supplied by your administrator";
+  keyField.appendChild(token);
+  var actions=button.closest(".actions")||button.parentElement||button;
+  actions.parentNode.insertBefore(panel,actions);
+  if(!window.rxDeskAnalysisCaseId)window.rxDeskAnalysisCaseId=makeUuid();
+
+  button.onclick=async function(){
+   var status=document.getElementById("rxClinicalCaseSaveStatus");
+   var link=document.getElementById("rxClinicalCaseLink");
+   var accessKey=token.value||"";
+   if(!accessKey.trim()){status.textContent="Enter the clinical storage access key above first.";token.focus();return;}
+   if(!document.getElementById("rxClinicalCaseConsentCheck").checked){status.textContent="Confirm authorisation and the required patient notice/consent before saving this case.";return;}
+   var snapshot=captureSnapshot();
+   var transcript=val("transcript")||firstValue(/patient presentation|presenting complaint|chief complaint|symptom|clinical presentation/i);
+   var age=val("age")||firstValue(/^age\b/),sex=val("sex")||firstValue(/\bsex\b|gender/);
+   var history=val("history")||firstValue(/past history|medical history|allergies/);
+   var hpi=val("hpi")||firstValue(/history of present illness|hpi/);
+   var exam=val("exam")||firstValue(/examination|physical findings|clinical signs/);
+   var symptoms=firstValue(/symptom|complaint|presenting problem/)||transcript;
+   var signs=firstValue(/signs|examination|physical findings/);
+   var presentation=[transcript,hpi].filter(Boolean).join("\n\n");
+   var caseId=window.rxDeskAnalysisCaseId||makeUuid();window.rxDeskAnalysisCaseId=caseId;
+   var runId=makeUuid();
+   var context={
+    patient_details:{name:val("pname")||firstValue(/patient name|full name/),mobile:val("mobile")||firstValue(/mobile|phone|contact number/),address:val("address")||firstValue(/address|residential address/),age:age,sex:sex},
+    clinician_assessment:{hpi:hpi,history:history,examination:exam,working_diagnosis:val("diagnosis")||firstValue(/working diagnosis|diagnosis/),investigations_plan:val("investigations")||firstValue(/investigation|plan/),advice_follow_up:val("advice")||firstValue(/advice|follow.?up/)},
+    vitals:{blood_pressure:val("bp")||firstValue(/blood pressure|\bbp\b/),pulse:val("pulse")||firstValue(/pulse/),temperature:val("temp")||firstValue(/temperature/),spo2:val("spo2")||firstValue(/spo2|oxygen saturation/),respiratory_rate:firstValue(/respiratory rate/),weight:firstValue(/weight/)},
+    patient_history:window.rxDeskPatientHistory||{},
+    medication_fields:snapshot.filter(function(x){return /medicine|medication|drug|dose|route|frequency|duration/.test(x.label);}),
+    all_submitted_fields:snapshot,
+    generated_before_analysis:{safety_review:generatedText("reviewout"),visual_assessment:window.rxDeskVisualFindings||"",dose_calculation:generatedText("rxDoseOutput"),dose_table:generatedText("rxDoseTable"),iv_calculation:generatedText("rxIVOutput"),bsa_calculation:generatedText("rxBSAOutput")}
+   };
+   var features={symptoms:symptoms,signs:signs,presentation:presentation,history:history,onset:firstValue(/onset/),duration:firstValue(/duration|course/)};
+   button.disabled=true;status.textContent="Running analysis and saving the complete encrypted case…";link.hidden=true;
+   var output=document.getElementById("aiOutput");if(output)output.value="";
+   var matches=document.getElementById("referenceMatches");if(matches)matches.replaceChildren();
+   try{
+    var response=await fetch("/api/analyze",{method:"POST",headers:{"Content-Type":"application/json","X-RxDesk-Clinical-Token":accessKey},body:JSON.stringify({analysis_case_id:caseId,analysis_run_id:runId,presentation:presentation,features:features,context:context,patient_history:window.rxDeskPatientHistory||{},case_snapshot:snapshot})});
+    var data=await response.json();
+    if(data.analysis&&output)output.value=data.analysis;
+    renderMatches(data.matches||[]);
+    if(!response.ok||!data.case_saved){
+     status.textContent=data.case_save_error||data.error||"Analysis was not saved. Do not close this page until storage is working.";
+     if(data.analysis)status.textContent="AI draft generated, but the case was NOT saved. "+status.textContent;
+     return;
+    }
+    window.rxDeskAnalysisCaseId=data.analysis_case_id;
+    status.textContent="Complete case securely saved · "+data.analysis_run_count+" analysis run(s) · "+(data.ai_enabled?"AI draft ready for clinician review.":"AI service is not configured; only the local result was saved.");
+    link.href="/admin/analysis-cases/"+encodeURIComponent(data.analysis_case_id);
+    link.textContent="Open encrypted case record (admin)";
+    link.hidden=false;
+   }catch(error){
+    status.textContent="Analysis/storage error: "+(error.message||"Please retry. The case is not confirmed saved.");
+   }finally{button.disabled=false;}
+  };
+  button.dataset.rxClinicalCaseStorageInstalled="true";
+  var reset=document.getElementById("reset");
+  if(reset&&!reset.dataset.rxClinicalCaseResetInstalled){
+   reset.addEventListener("click",function(){
+    window.setTimeout(function(){
+     if(!val("transcript")&&!val("pname")&&!val("mobile")){window.rxDeskAnalysisCaseId=makeUuid();var status=document.getElementById("rxClinicalCaseSaveStatus");if(status)status.textContent="New encounter. Enter the clinical storage key and confirm authorisation.";}
+    },0);
+   });
+   reset.dataset.rxClinicalCaseResetInstalled="true";
+  }
+  return true;
+ }
+ function start(){
+  if(install())return;
+  var observer=new MutationObserver(function(){if(install())observer.disconnect();});
+  observer.observe(document.body,{childList:true,subtree:true});
+  window.setTimeout(function(){observer.disconnect();},15000);
+ }
+ if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",start);else start();
+})();
+</script>
+"""    html = html.replace("</body>", analytics_notice + patient_history_ui + visual_camera_ui + structured_report_ui + dose_calculator_ui + pdf_download_ui + emergency_triage_ui + analysis_storage_ui + "</body>")
 
     return Response(html, mimetype="text/html")
 
