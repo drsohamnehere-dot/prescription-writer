@@ -685,6 +685,68 @@ a{color:#175b9c}.rank{font-weight:750}.bar{height:9px;background:#2871ad;border-
     return Response(page, mimetype="text/html")
 
 
+@app.get("/admin/analysis-cases/data")
+def admin_analysis_cases_data():
+    auth_error = _admin_auth_response()
+    if auth_error:
+        return auth_error
+    try:
+        return jsonify(cases=list_analysis_cases())
+    except Exception:
+        app.logger.exception("Saved clinical analysis cases could not be listed")
+        return jsonify(error="Saved clinical cases are unavailable. Check clinical database configuration."), 503
+
+
+@app.get("/admin/analysis-cases/<uuid:case_id>")
+def admin_get_analysis_case(case_id):
+    auth_error = _admin_auth_response()
+    if auth_error:
+        return auth_error
+    try:
+        return jsonify(get_analysis_case(str(case_id)))
+    except LookupError:
+        return jsonify(error="Analysis case not found."), 404
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
+    except Exception:
+        app.logger.exception("Encrypted analysis case could not be retrieved")
+        return jsonify(error="Analysis case could not be decrypted. Check the encryption key and database."), 503
+
+
+@app.get("/admin/analysis-cases")
+def admin_analysis_cases():
+    auth_error = _admin_auth_response()
+    if auth_error:
+        return auth_error
+    page = """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RxDesk · Saved Clinical Cases</title><style>
+*{box-sizing:border-box}body{margin:0;background:#f3f6fa;color:#162538;font:15px system-ui}
+header{background:#123b62;color:#fff;padding:22px max(18px,calc((100% - 1050px)/2))}
+main{max-width:1050px;margin:24px auto;padding:0 16px}.card{background:#fff;border:1px solid #dce5ef;border-radius:12px;padding:16px;margin:14px 0}
+.notice{background:#fff7e8;border:1px solid #f0d7a4;border-radius:10px;padding:12px;line-height:1.5}
+table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:12px;border-bottom:1px solid #edf0f4}th{background:#f7f9fc}
+a{color:#175b9c}.muted{color:#66758a;font-size:13px}
+</style></head><body><header><h1>Saved clinical analysis cases</h1><p>Encrypted clinical records · latest 100 cases</p></header><main>
+<div class="notice">These are identifiable clinical records, not aggregate analytics. Only authorised staff should open them. Each record includes the submitted form snapshot, analysis request, generated AI draft, clinical matches and triage output. Audio recordings themselves are not retained.</div>
+<div class="card"><p id="status" class="muted">Loading saved cases…</p><table><thead><tr><th>Case reference</th><th>Created</th><th>Last updated</th><th>Analysis runs</th></tr></thead><tbody id="rows"><tr><td colspan="4">Loading…</td></tr></tbody></table></div>
+<p><a href="/admin/analytics">Usage analytics</a> · <a href="/admin/departments">Department ranking</a> · <a href="/">Open RxDesk</a></p>
+<script>
+(async function(){try{
+ const r=await fetch("/admin/analysis-cases/data",{cache:"no-store"});if(!r.ok)throw new Error("Could not load saved cases (HTTP "+r.status+").");
+ const d=await r.json(),rows=document.getElementById("rows");rows.replaceChildren();
+ if(!d.cases.length){rows.innerHTML="<tr><td colspan='4'>No analysis cases have been saved yet.</td></tr>";}
+ (d.cases||[]).forEach(function(item){
+  const tr=document.createElement("tr"),id=document.createElement("td"),a=document.createElement("a");
+  a.href="/admin/analysis-cases/"+encodeURIComponent(item.analysis_case_id);a.textContent=item.analysis_case_id;id.appendChild(a);tr.appendChild(id);
+  [new Date(item.created_at).toLocaleString(),new Date(item.updated_at).toLocaleString(),item.analysis_run_count].forEach(function(v){const td=document.createElement("td");td.textContent=v;tr.appendChild(td);});
+  rows.appendChild(tr);
+ });
+ document.getElementById("status").textContent="Loaded "+(d.cases||[]).length+" case records. Patient details are not shown in this list.";
+}catch(e){document.getElementById("status").textContent=e.message;document.getElementById("rows").innerHTML="<tr><td colspan='4'>"+e.message+"</td></tr>";}})();
+</script></main></body></html>"""
+    return Response(page, mimetype="text/html")
+
+
 @app.get("/admin/prescriptions/<prescription_id>")
 def admin_get_prescription(prescription_id):
     auth_error = _admin_auth_response()
