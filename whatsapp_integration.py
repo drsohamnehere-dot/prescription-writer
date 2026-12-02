@@ -44,7 +44,10 @@ def _ensure_tables():
         conn.execute("""CREATE TABLE IF NOT EXISTS rxdesk_clinical.whatsapp_events (
             message_id TEXT PRIMARY KEY, status TEXT NOT NULL DEFAULT 'processing',
             updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS rxdesk_clinical.whatsapp_doctor_attestations (
+            phone_hash TEXT PRIMARY KEY, consented_at TIMESTAMPTZ NOT NULL DEFAULT NOW())""")
         conn.execute("DELETE FROM rxdesk_clinical.whatsapp_events WHERE updated_at < NOW() - INTERVAL '90 days'")
+        conn.execute("DELETE FROM rxdesk_clinical.whatsapp_doctor_attestations WHERE consented_at < NOW() - INTERVAL '1 day'")
 
 def _has_consent(sender: str) -> bool:
     digest = _hash_sender(sender)
@@ -60,6 +63,31 @@ def _set_consent(sender: str, consented: bool):
         conn.execute("""INSERT INTO rxdesk_clinical.whatsapp_consent (phone_hash, consented, updated_at)
             VALUES (%s, %s, NOW()) ON CONFLICT (phone_hash) DO UPDATE
             SET consented=EXCLUDED.consented, updated_at=NOW()""", (digest, bool(consented)))
+
+def _set_doctor_attestation(sender: str):
+    """Record a one-use doctor attestation that patient permission is in place."""
+    digest = _hash_sender(sender)
+    _ensure_tables()
+    with _db() as conn:
+        conn.execute("""
+            INSERT INTO rxdesk_clinical.whatsapp_doctor_attestations (phone_hash, consented_at)
+            VALUES (%s, NOW())
+            ON CONFLICT (phone_hash) DO UPDATE SET consented_at=NOW()
+        """, (digest,))
+
+
+def _consume_doctor_attestation(sender: str) -> bool:
+    """Consume one-use attestation, valid for 15 minutes."""
+    digest = _hash_sender(sender)
+    _ensure_tables()
+    with _db() as conn:
+        row = conn.execute("""
+            DELETE FROM rxdesk_clinical.whatsapp_doctor_attestations
+            WHERE phone_hash=%s AND consented_at >= NOW() - INTERVAL '15 minutes'
+            RETURNING phone_hash
+        """, (digest,)).fetchone()
+    return bool(row)
+
 
 def _claim_message(message_id: str) -> bool:
     _ensure_tables()
@@ -253,6 +281,15 @@ def register_whatsapp_routes(app, analyze_func, save_func, emergency_detector):
                         try:
                             kind=message.get("type","")
                             doctors=_doctor_numbers()
+                            doctor_attestation_consumed = False
+                            # A doctor must explicitly attest to patient permission before a case is analysed.
+                            # For a voice note, consume the one-use attestation before downloading audio.
+                            if sender in doctors and kind=="audio":
+                                if not _consume_doctor_attestation(sender):
+                                    _send_text(sender,"Before sending a patient case by voice, send CONSENT YES. This confirms the patient has been informed and has consented to this AI processing and sharing with the authorised clinical team. The attestation expires after 15 minutes and is used once.")
+                                    success=True
+                                    continue
+                                doctor_attestation_consumed = True
                             # Do not download or transcribe a patient's voice note before explicit consent.
                             if kind=="audio" and sender not in doctors and not _has_consent(sender):
                                 _send_text(sender,"Welcome to RxDesk WhatsApp. If you continue, your voice note will be transcribed/processed by AI and shared with an authorised doctor for review. This is not an emergency service and no prescription is issued automatically. For an emergency in India, call 112 or go to the nearest emergency department now. Reply YES to consent or STOP to opt out.")
@@ -268,13 +305,24 @@ def register_whatsapp_routes(app, analyze_func, save_func, emergency_detector):
                                 continue
 
                             if sender in doctors:
+                                if kind=="text" and text.strip().upper() in {"CONSENT YES","CONSENTED"}:
+                                    _set_doctor_attestation(sender)
+                                    _send_text(sender,"Patient-permission attestation recorded for one case. It expires in 15 minutes. Now send DRAFT: followed by a de-identified patient presentation, or send one voice note. Use this only after the patient has been informed and consented to the AI processing and sharing.")
+                                    success=True
+                                    continue
                                 if kind=="text":
                                     match=re.match(r"^\s*(?:DRAFT|ANALYZE)\s*[:\-]?\s*(.+)$",text,flags=re.I|re.S)
                                     if not match:
-                                        _send_text(sender,"Doctor mode: send DRAFT followed by the patient presentation, or send a voice note. RxDesk returns a draft only; it does not sign or send prescriptions.")
+                                        _send_text(sender,"Doctor mode: first send CONSENT YES after confirming the patient's permission. Then send DRAFT: followed by a de-identified presentation, or send a voice note.")
                                         success=True
                                         continue
                                     text=match.group(1).strip()
+                                    if not _consume_doctor_attestation(sender):
+                                        _send_text(sender,"This case needs a fresh patient-permission attestation. Send CONSENT YES, then send the DRAFT within 15 minutes.")
+                                        success=True
+                                        continue
+                                if not doctor_attestation_consumed and kind=="audio":
+                                    doctor_attestation_consumed=True
                                 if not text: raise RuntimeError("No clinical presentation was received.")
                                 flags=emergency_detector(text)
                                 if flags:
