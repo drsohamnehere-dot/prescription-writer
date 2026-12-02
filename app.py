@@ -27,6 +27,9 @@ OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
 OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
 OPENAI_VISION_MODEL = os.getenv("OPENAI_VISION_MODEL", "gpt-6.1-terra")
 ANALYTICS_DATABASE_URL = os.getenv("RXDESK_ANALYTICS_DATABASE_URL", "").strip()
+ANALYTICS_CONFIGURED_DATABASE_URL = ANALYTICS_DATABASE_URL
+CLINICAL_DATABASE_URL = os.getenv("RXDESK_CLINICAL_DATABASE_URL", "").strip()
+_ACTIVE_ANALYTICS_DATABASE_URL = ""
 ANALYTICS_SQLITE_PATH = os.getenv("RXDESK_ANALYTICS_SQLITE_PATH", "/tmp/rxdesk_analytics.sqlite3")
 RXDESK_ADMIN_PASSWORD = os.getenv("RXDESK_ADMIN_PASSWORD", "")
 RXDESK_CLINICAL_WRITE_TOKEN = os.getenv("RXDESK_CLINICAL_WRITE_TOKEN", "").strip()
@@ -93,21 +96,57 @@ def _clinical_domains(text):
 
 
 def _analytics_connection():
-    global ANALYTICS_DATABASE_URL
-    if ANALYTICS_DATABASE_URL:
-        try:
-            import psycopg
-            return psycopg.connect(ANALYTICS_DATABASE_URL, connect_timeout=5, sslmode="require")
-        except Exception:
-            # Keep the clinical application available if the optional analytics
-            # database is misconfigured or temporarily unreachable. Render's
-            # /tmp fallback is temporary; configure a valid PostgreSQL URL to
-            # restore persistent analytics on the next process restart.
-            app.logger.warning(
-                "RxDesk PostgreSQL analytics connection failed; using temporary SQLite fallback. "
-                "Check RXDESK_ANALYTICS_DATABASE_URL credentials."
+    """Use persistent PostgreSQL for analytics, preferring its own URL.
+
+    If the optional analytics URL is unavailable, use the dedicated RxDesk
+    clinical database but keep analytics in its separate rxdesk_analytics
+    schema. Never fall back silently to ephemeral SQLite on Render.
+    """
+    global ANALYTICS_DATABASE_URL, _ACTIVE_ANALYTICS_DATABASE_URL
+
+    candidates = []
+    for label, url in (
+        ("active", _ACTIVE_ANALYTICS_DATABASE_URL),
+        ("analytics", ANALYTICS_CONFIGURED_DATABASE_URL),
+        ("clinical", CLINICAL_DATABASE_URL),
+    ):
+        if url and url not in [item[1] for item in candidates]:
+            candidates.append((label, url))
+
+    if candidates:
+        import psycopg
+        failures = []
+        for label, url in candidates:
+            try:
+                conn = psycopg.connect(url, connect_timeout=5, sslmode="require")
+                if label == "clinical":
+                    app.logger.warning(
+                        "RxDesk analytics is using the separate rxdesk_analytics schema "
+                        "inside the dedicated RxDesk clinical PostgreSQL database."
+                    )
+                ANALYTICS_DATABASE_URL = url
+                _ACTIVE_ANALYTICS_DATABASE_URL = url
+                return conn
+            except Exception:
+                failures.append(label)
+                app.logger.warning("RxDesk %s PostgreSQL connection failed.", label)
+
+        # On production, do not quietly write to /tmp: that data disappears
+        # when the Render instance restarts or is replaced.
+        if os.getenv("RENDER"):
+            raise RuntimeError(
+                "Persistent RxDesk analytics PostgreSQL is unavailable. "
+                "Check RXDESK_ANALYTICS_DATABASE_URL and RXDESK_CLINICAL_DATABASE_URL."
             )
-            ANALYTICS_DATABASE_URL = ""
+        ANALYTICS_DATABASE_URL = ""
+
+    elif os.getenv("RENDER"):
+        raise RuntimeError(
+            "Persistent RxDesk analytics is not configured. Set a dedicated RxDesk "
+            "PostgreSQL URL before recording analytics."
+        )
+
+    # SQLite is retained only for local development with no PostgreSQL URL.
     path = Path(ANALYTICS_SQLITE_PATH)
     path.parent.mkdir(parents=True, exist_ok=True)
     return sqlite3.connect(str(path), timeout=10)
@@ -619,7 +658,7 @@ th,td{text-align:left;padding:12px;border-bottom:1px solid #edf0f4}th{background
 .notice{background:#fff7e8;border:1px solid #f0d7a4;padding:13px;border-radius:10px;margin:16px 0;font-size:13px;line-height:1.5}
 a{color:#175b9c}.rank{font-weight:750}.bar{height:9px;background:#2871ad;border-radius:8px}
 </style></head><body><header><h1>RxDesk · Department Ranking</h1><p>Prescription volume, ranked highest to lowest</p></header>
-<main><div class="notice">Department assignment is a reporting suggestion, not a clinical decision. Confirm the department when saving each prescription. Unclear records remain Unclassified and should be reviewed. This page displays counts only, never patient identifiers.</div>
+<main><div class="notice">Department assignment is a reporting suggestion, not a clinical decision. Confirm the department when saving each prescription. Unclear records remain Unclassified and should be reviewed. This page displays counts only, never patient identifiers.</div><div id="emptyState" class="notice" hidden>No prescriptions have been saved yet. Running AI analysis or searching the medicine catalogue does not create a prescription record. On the RxDesk home page, complete and review the draft, then select <b>Save prescription &amp; download PDF</b>. Symptom and catalogue-search trends are shown separately under usage analytics.</div>
 <div class="grid"><div class="card"><div class="muted">All stored prescriptions</div><div class="metric" id="total">—</div></div>
 <div class="card"><div class="muted">Stored in last 30 days</div><div class="metric" id="recent">—</div></div>
 <div class="card"><div class="muted">Clinical storage</div><div class="metric" style="font-size:16px" id="storage">—</div></div></div>
@@ -631,8 +670,12 @@ a{color:#175b9c}.rank{font-weight:750}.bar{height:9px;background:#2871ad;border-
  const d=await r.json();document.getElementById("total").textContent=d.total_prescriptions.toLocaleString();
  document.getElementById("recent").textContent=d.prescriptions_last_30_days.toLocaleString();
  document.getElementById("storage").textContent=d.storage;
+ document.getElementById("emptyState").hidden=d.total_prescriptions!==0;
  const max=Math.max(1,...d.departments.map(x=>x.prescriptions));
- document.getElementById("rows").innerHTML=d.departments.map(x=>'<tr><td class="rank">'+x.rank+'</td><td>'+x.department+'</td><td><b>'+x.prescriptions.toLocaleString()+'</b></td><td><div class="bar" style="width:'+(x.prescriptions/max*100)+'%"></div></td></tr>').join("");
+ document.getElementById("rows").innerHTML=d.departments.map(x=>{
+   const share=d.total_prescriptions>0?(x.prescriptions/d.total_prescriptions*100):0;
+   return '<tr><td class="rank">'+x.rank+'</td><td>'+x.department+'</td><td><b>'+x.prescriptions.toLocaleString()+'</b></td><td><b>'+share.toFixed(1)+'%</b><div class="bar" style="width:'+share+'%"></div></td></tr>';
+ }).join("");
  document.getElementById("rule").textContent=d.ranking;
  }catch(e){document.getElementById("rows").innerHTML='<tr><td colspan="4">'+e.message+'</td></tr>';}})();
 </script></body></html>"""
