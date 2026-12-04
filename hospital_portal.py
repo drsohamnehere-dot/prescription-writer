@@ -15,6 +15,7 @@ import uuid
 from datetime import datetime, timezone
 from functools import wraps
 from typing import Any
+from urllib.parse import urlsplit
 
 import psycopg
 import requests
@@ -367,7 +368,11 @@ def _same_origin_request() -> bool:
     origin = request.headers.get("Origin")
     if not origin:
         return True
-    return origin.rstrip("/") == request.host_url.rstrip("/")
+    try:
+        parsed = urlsplit(origin)
+        return bool(parsed.netloc) and parsed.netloc.lower() == request.host.lower()
+    except ValueError:
+        return False
 
 
 def _admin_error():
@@ -485,15 +490,17 @@ def register_routes(app):
                 rows = conn.execute(f"""
                     SELECT prescription_id, created_at, department, opd, doctor_name
                     FROM {SCHEMA}.prescription_index
-                    WHERE registration_hash=%s AND phone_hash=%s
+                    WHERE facility_id=%s AND registration_hash=%s AND phone_hash=%s
                     ORDER BY created_at DESC LIMIT 50
-                """, (registration_hash, phone_hash)).fetchall()
+                """, (_clean(os.getenv("RXDESK_FACILITY_ID"), 100) or "default", registration_hash, phone_hash)).fetchall()
             records = []
             for row in rows:
                 safe = _patient_safe_record(str(row[0]), row[1:])
                 if safe:
                     records.append(safe)
-            return jsonify(records=records, message="No records were found for those details." if not records else "")
+            response = jsonify(records=records, message="No records were found for those details." if not records else "")
+            response.headers["Cache-Control"] = "no-store"
+            return response
         except ValueError as exc:
             return jsonify(error=str(exc)), 400
         except Exception:
@@ -538,8 +545,8 @@ def register_routes(app):
             with _db() as conn:
                 row = conn.execute(f"""
                     SELECT patient_key FROM {SCHEMA}.prescription_index
-                    WHERE prescription_id=%s AND registration_hash=%s AND phone_hash=%s
-                """, (prescription_id, registration_hash, phone_hash)).fetchone()
+                    WHERE facility_id=%s AND prescription_id=%s AND registration_hash=%s AND phone_hash=%s
+                """, (_clean(os.getenv("RXDESK_FACILITY_ID"), 100) or "default", prescription_id, registration_hash, phone_hash)).fetchone()
                 if not row:
                     return jsonify(error="This prescription could not be verified for the signed-in mobile number."), 404
                 patient_key = bytes(row[0])
@@ -625,7 +632,7 @@ def register_routes(app):
         try:
             _ensure_hospital_schema()
             with _db() as conn:
-                rows = conn.execute(f"SELECT DISTINCT department FROM {SCHEMA}.prescription_index ORDER BY department").fetchall()
+                rows = conn.execute(f"undefined").fetchall()
             return jsonify(items=[row[0] for row in rows])
         except Exception:
             app.logger.exception("Hospital department list unavailable")
@@ -641,7 +648,7 @@ def register_routes(app):
         if not department:
             return jsonify(items=[])
         with _db() as conn:
-            rows = conn.execute(f"SELECT DISTINCT opd FROM {SCHEMA}.prescription_index WHERE department=%s ORDER BY opd", (department,)).fetchall()
+            rows = conn.execute(f"SELECT DISTINCT opd FROM {SCHEMA}.prescription_index WHERE facility_id=%s AND department=%s ORDER BY opd", (_clean(os.getenv("RXDESK_FACILITY_ID"), 100) or "default", department)).fetchall()
         return jsonify(items=[row[0] for row in rows])
 
     @app.get("/api/hospital-admin/doctors")
@@ -657,8 +664,8 @@ def register_routes(app):
         with _db() as conn:
             rows = conn.execute(f"""
                 SELECT DISTINCT doctor_name FROM {SCHEMA}.prescription_index
-                WHERE department=%s AND opd=%s ORDER BY doctor_name
-            """, (department, opd)).fetchall()
+                WHERE facility_id=%s AND department=%s AND opd=%s ORDER BY doctor_name
+            """, (_clean(os.getenv("RXDESK_FACILITY_ID"), 100) or "default", department, opd)).fetchall()
         return jsonify(items=[row[0] for row in rows])
 
     @app.get("/api/hospital-admin/patients")
@@ -672,8 +679,8 @@ def register_routes(app):
         _ensure_hospital_schema()
         if not department:
             return jsonify(error="Select a department first."), 400
-        clauses = ["department=%s"]
-        params: list[Any] = [department]
+        clauses = ["facility_id=%s", "department=%s"]
+        params: list[Any] = [_clean(os.getenv("RXDESK_FACILITY_ID"), 100) or "default", department]
         if opd:
             clauses.append("opd=%s"); params.append(opd)
         if doctor:
@@ -755,9 +762,11 @@ def register_routes(app):
             _ensure_hospital_schema()
             with _db() as conn:
                 rows = conn.execute(f"""
-                    SELECT alert_id, feedback_id, prescription_id, patient_key, severity, status, created_at
-                    FROM {SCHEMA}.safety_alerts ORDER BY created_at DESC LIMIT 200
-                """).fetchall()
+                    SELECT a.alert_id, a.feedback_id, a.prescription_id, a.patient_key, a.severity, a.status, a.created_at
+                    FROM {SCHEMA}.safety_alerts a
+                    JOIN {SCHEMA}.prescription_index i ON i.prescription_id=a.prescription_id
+                    WHERE i.facility_id=%s ORDER BY a.created_at DESC LIMIT 200
+                """, (_clean(os.getenv("RXDESK_FACILITY_ID"), 100) or "default",)).fetchall()
             return jsonify(items=[{
                 "alert_id": str(row[0]), "feedback_id": str(row[1]),
                 "prescription_id": str(row[2]), "patient_ref": bytes(row[3]).hex(),
@@ -769,6 +778,8 @@ def register_routes(app):
 
     @app.post("/api/hospital-admin/safety-alerts/<uuid:alert_id>/acknowledge")
     def hospital_admin_acknowledge_alert(alert_id):
+        if not _same_origin_request():
+            return jsonify(error="Invalid request origin."), 403
         error = _admin_error()
         if error:
             return error
