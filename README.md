@@ -120,3 +120,62 @@ Set the Meta callback URL to `https://prescription-writer.onrender.com/webhooks/
 - The current MVP creates clinician-review drafts. It does not provide an approval command in WhatsApp, a patient-facing prescription delivery flow, or appointment booking.
 - Create an approved Utility template with exactly this body (three parameters): `RxDesk: A clinician-review draft is ready. Reference: {{1}}. Priority: {{2}}. Review securely: {{3}}. This is an AI draft and requires clinician verification.` Set its template name in `RXDESK_WHATSAPP_DOCTOR_TEMPLATE_NAME` and set the matching language code. The template must be approved by Meta before live use.
 - Ensure the existing clinical PostgreSQL database and Fernet encryption key are configured; WhatsApp draft storage fails closed if encrypted storage is unavailable.
+
+
+## DoctorDesk hospital pilot — doctor, patient and admin portals
+
+This feature branch adds three connected interfaces to the existing Flask project:
+
+- Doctor portal: `/` — records hospital registration number, registered mobile, department, OPD/unit, treating doctor, follow-up date, clinical assessment and medicines. `Analyse presentation` sends the clinical storage token and complete structured form snapshot; `Save prescription to hospital record` stores the clinician-reviewed prescription.
+- Patient portal: `/patient` — verifies the mobile number through Supabase phone OTP before looking up prescriptions by hospital registration number. A registration number or phone number alone cannot retrieve a record. Patients can send medicine-specific treatment-response and safety feedback.
+- Hospital admin: `/hospital-admin` — department → OPD → doctor → pseudonymous patient list → full authorised patient record and feedback history. The separate outcome analysis tab filters by department/date and groups results by generic drug plus indication. The safety-alert tab shows severe-side-effect / urgent-care reports for hospital review.
+
+### Supabase setup
+
+Create a dedicated Supabase project for this hospital deployment. Do not share its database with NeuroTrade or unrelated applications.
+
+1. In Supabase, enable Phone authentication and configure an approved SMS provider and delivery template as required by your project.
+2. Apply `supabase/migrations/202612040001_rxdesk_hospital_portal.sql` in the Supabase SQL Editor or your migration runner. Keep `rxdesk_hospital` private and do not add it to the Supabase Data API's exposed schemas.
+3. Configure these values in the server environment (Render), never in browser JavaScript or GitHub:
+   - `SUPABASE_URL` — project URL used by Supabase Auth.
+   - `SUPABASE_ANON_KEY` — Supabase publishable/anon key used server-side to request and verify phone OTP. It is not the service-role key.
+   - `SUPABASE_DB_URL` — dedicated Supabase PostgreSQL connection string. Use a connection method suitable for the app's long-running server and confirm the pooler's transaction/session mode. The app requires TLS.
+   - `RXDESK_PRESCRIPTION_ENCRYPTION_KEY` — Fernet key used to encrypt clinical prescription and feedback payloads.
+   - `RXDESK_PATIENT_LOOKUP_HMAC_KEY` — a separate random secret (at least 32 characters) used to HMAC registration/mobile lookup values and pseudonymous patient references.
+   - `RXDESK_PATIENT_SESSION_SECRET` — a different random secret (at least 32 characters) used to sign short-lived patient sessions.
+   - `RXDESK_CLINICAL_WRITE_TOKEN` — temporary shared key for the existing doctor write endpoints.
+   - `RXDESK_ADMIN_PASSWORD` — temporary password for the existing and new HTTP Basic-auth admin pages.
+   - `RXDESK_FACILITY_ID` — stable identifier for this hospital/facility; defaults to `default`. Keep it unchanged for existing records.
+4. Generate the two random session/HMAC secrets independently, for example with `python -c "import secrets; print(secrets.token_urlsafe(48))"`. Do not reuse the Fernet key, WhatsApp secrets, or one secret for both purposes.
+5. Keep the database connection string and all secrets in Render Environment. Never commit them. Never put a Supabase service-role key in the patient or doctor browser.
+
+The existing `RXDESK_CLINICAL_DATABASE_URL` remains supported for a legacy dedicated PostgreSQL deployment. When `SUPABASE_DB_URL` is set, it is preferred by the clinical data store. Supabase Auth handles SMS OTP; the Flask server uses its dedicated PostgreSQL connection for clinical records. The browser does not query Supabase tables directly.
+
+### Patient access and feedback
+
+- Patient portal sends an SMS OTP through Supabase Auth. A verified, short-lived, HttpOnly, Secure, SameSite=Lax cookie contains only a signed HMAC phone reference.
+- The prescription lookup requires both the verified phone HMAC and the HMAC of the hospital registration number, scoped to `RXDESK_FACILITY_ID`. A mismatch returns no clinical record.
+- Prescription payloads remain Fernet-encrypted in the existing clinical schema. The hospital index stores only the minimum searchable metadata and keyed HMAC references; it does not store the raw registration number or mobile number.
+- Feedback is linked to an individual prescription medicine and captures overall response, symptom score before/current (0–10), adherence, suspected side effects/severity, stopping the medicine, and urgent-care use. Free-text side-effect details are encrypted.
+- Every feedback submission is retained for care/service follow-up. A separate optional research-consent checkbox controls inclusion in the aggregate drug-outcome analysis. Research analytics only include feedback where `research_consent=true`.
+- Severe side-effect or urgent-care reports are added to the hospital safety queue. This queue requires prompt clinician review and is not an emergency-response service or a replacement for formal PvPI reporting.
+- The portal tells patients to seek emergency care directly and not to wait for the software.
+
+### Hospital analytics and interpretation
+
+The research dashboard reports, by department, generic medicine and documented indication:
+
+- Number of distinct research respondents and feedback submissions.
+- Proportion reporting improvement (much better/better) and a Wilson 95% confidence interval.
+- Mean change in patient-reported symptom score (baseline minus current).
+- Full-adherence percentage, worsening reports, side-effect reports, serious/urgent reports, and discontinuation proportion.
+
+These are exploratory observational, patient-reported outcomes. They do not establish drug efficacy or causality. Do not rank medicines or change treatment based on these percentages alone. A valid evaluation needs a prespecified protocol, validated outcomes, appropriate comparator, indication and severity adjustment, follow-up definitions, missing-data handling, clinical/statistical review, and ethics approval where this constitutes human-participant research.
+
+### Pilot security and production blockers
+
+This branch is a pilot implementation, not a validated hospital information system. The current doctor write endpoint still uses a shared clinical token and the admin portal still uses HTTP Basic authentication. These are temporary access gates, not individual clinician identity, MFA, granular roles or a complete audit trail. Before any live patient use, implement named staff accounts and role-based access, MFA, per-record audit logging, formal key/secret rotation and revocation, backup/restore and disaster-recovery testing, retention/deletion rules, a privacy impact assessment, institutional security review and incident-response procedures. Keep the database schema private and database access restricted to the app server.
+
+Do not deploy to a live hospital until the institution approves the workflow, patient notice/consent, research protocol and relevant ethics/IEC requirements, and the applicable Indian privacy/health-data and ABDM requirements. The feature is not an ABDM-certified application or an integrated electronic health record.
+
+The current Render `prescription-writer` service is configured on the free plan and a single instance. This configuration is for development only, not the stated high-volume government-hospital workload. Capacity planning must include production compute, connection pooling, queueing, database sizing/partitioning, monitoring, backups, multi-instance load distribution and peak-load/failover testing before scale-up. No load test or production-readiness certification is claimed by this branch.
