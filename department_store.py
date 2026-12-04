@@ -65,9 +65,11 @@ RULES = (
 
 
 def _database_url() -> str:
-    value = os.getenv("RXDESK_CLINICAL_DATABASE_URL", "").strip()
+    # Supabase PostgreSQL is preferred when explicitly configured; the legacy
+    # dedicated PostgreSQL variable remains supported for existing deployments.
+    value = (os.getenv("SUPABASE_DB_URL") or os.getenv("RXDESK_CLINICAL_DATABASE_URL") or "").strip()
     if not value:
-        raise RuntimeError("RXDESK_CLINICAL_DATABASE_URL is not configured. Clinical records were not stored.")
+        raise RuntimeError("SUPABASE_DB_URL (or RXDESK_CLINICAL_DATABASE_URL) is not configured. Clinical records were not stored.")
     return value
 
 
