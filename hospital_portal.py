@@ -223,6 +223,13 @@ def _ensure_hospital_schema() -> None:
                 attempts INTEGER NOT NULL DEFAULT 1
             )
         """)
+        # Hospital tables are server-side only. RLS is enabled even though the
+        # application uses a private server database connection.
+        for table in ("prescription_index", "prescription_drugs", "feedback",
+                      "patient_consents", "safety_alerts", "otp_rate_limits"):
+            conn.execute(f"ALTER TABLE {SCHEMA}.{table} ENABLE ROW LEVEL SECURITY")
+        conn.execute(f"REVOKE ALL ON SCHEMA {SCHEMA} FROM PUBLIC")
+        conn.execute(f"REVOKE ALL ON ALL TABLES IN SCHEMA {SCHEMA} FROM PUBLIC")
 
 
 def index_prescription_for_hospital(payload: dict[str, Any], prescription_id: str) -> dict[str, Any]:
