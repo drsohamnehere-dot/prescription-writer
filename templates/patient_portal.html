@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#123b62">
+<title>DoctorDesk · Patient Portal</title>
+<style>
+:root{font-family:Inter,system-ui,-apple-system,Segoe UI,Arial,sans-serif;color:#172638;background:#f3f6fa}
+*{box-sizing:border-box}body{margin:0}header{background:#123b62;color:#fff;padding:22px max(18px,calc((100% - 900px)/2))}
+header h1{margin:0;font-size:25px}header p{margin:6px 0 0;color:#d8e8f6}
+main{max-width:900px;margin:24px auto;padding:0 16px}.card{background:#fff;border:1px solid #e0e7ef;border-radius:14px;padding:18px;margin:14px 0;box-shadow:0 2px 10px #10203008}
+h2{font-size:18px;margin:0 0 12px}h3{font-size:16px;margin:10px 0}p{line-height:1.5}.muted,.help{font-size:13px;color:#64748b}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px}
+label{display:block;font-size:13px;font-weight:650;color:#44546a}input,select,textarea{width:100%;padding:11px;margin-top:6px;border:1px solid #cbd5e1;border-radius:9px;font:inherit;background:#fff}
+textarea{min-height:76px}.btn{border:0;border-radius:9px;padding:11px 16px;background:#145b91;color:#fff;font-weight:700;cursor:pointer}.btn.alt{background:#e8eef5;color:#193b5a}.btn:disabled{opacity:.55;cursor:not-allowed}
+.row{display:flex;gap:9px;flex-wrap:wrap;align-items:center}.status{font-size:13px;color:#31516e}.notice{background:#eff6ff;border:1px solid #bfdbfe;padding:13px;border-radius:10px;font-size:13px;line-height:1.5}
+.warning{background:#fff5e8;border:1px solid #f3d19c;padding:13px;border-radius:10px;font-size:13px;line-height:1.5}
+.rx{border:1px solid #e0e7ef;border-radius:12px;padding:15px;margin:12px 0}.med{border-top:1px solid #e9eef4;padding:14px 0}.med:first-child{border-top:0}
+.check{display:flex;gap:9px;align-items:flex-start;font-weight:500}.check input{width:auto;margin-top:2px}
+.hidden{display:none!important}footer{padding:8px 0 28px;color:#718096;font-size:12px}
+@media(max-width:560px){header h1{font-size:21px}.card{padding:14px}.grid{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<header><h1>DoctorDesk · Patient Portal</h1><p>Your prescriptions and treatment follow-up in one place</p></header>
+<main>
+<section class="card">
+<h2>1. Verify your mobile number</h2>
+<p class="muted">We send a one-time password to the mobile number registered with the hospital. Your registration number alone cannot open a medical record.</p>
+<div class="grid">
+<label>Registered mobile number<input id="phone" inputmode="tel" autocomplete="tel" placeholder="10-digit mobile or +91…"></label>
+<label id="otpLabel" class="hidden">One-time password<input id="otp" inputmode="numeric" autocomplete="one-time-code" maxlength="8" placeholder="Enter OTP"></label>
+</div>
+<div class="row" style="margin-top:12px"><button class="btn" id="sendOtp">Send OTP</button><button class="btn alt hidden" id="verifyOtp">Verify OTP</button><span class="status" id="authStatus" aria-live="polite"></span></div>
+</section>
+<section class="card hidden" id="lookupPanel">
+<h2>2. Find your prescriptions</h2>
+<div class="grid"><label>Hospital registration number<input id="registration" autocomplete="off" placeholder="Enter registration number"></label></div>
+<div class="row" style="margin-top:12px"><button class="btn" id="lookup">View prescriptions</button><button class="btn alt" id="logout">Sign out</button><span class="status" id="lookupStatus" aria-live="polite"></span></div>
+</section>
+<section class="card hidden" id="recordsPanel">
+<h2>Your prescriptions</h2>
+<p class="muted">Only records matching both your verified mobile number and hospital registration number are shown.</p>
+<div id="records"></div>
+</section>
+<section class="warning">
+<strong>Medical emergency?</strong> Do not wait for a response through this portal. Go to the nearest emergency department or call 112. Do not stop or change a prescribed medicine based only on an online form; contact your treating clinician.
+</section>
+<footer>DoctorDesk is a hospital service. Keep your OTP private and sign out when using a shared device. Research participation is optional and does not affect your care.</footer>
+</main>
+<script>
+(function(){
+const $=id=>document.getElementById(id);
+let verified=false, registration="";
+const esc=v=>String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+async function post(url,data){
+ const r=await fetch(url,{method:"POST",headers:{"Content-Type":"application/json"},credentials:"same-origin",cache:"no-store",body:JSON.stringify(data)});
+ const d=await r.json().catch(()=>({error:"Unexpected server response."}));
+ if(!r.ok)throw new Error(d.error||"Request failed.");
+ return d;
+}
+$("sendOtp").onclick=async()=>{
+ const phone=$("phone").value.trim();
+ $("authStatus").textContent="Sending OTP…";$("sendOtp").disabled=true;
+ try{await post("/api/patient/send-otp",{phone_number:phone});$("otpLabel").classList.remove("hidden");$("verifyOtp").classList.remove("hidden");$("authStatus").textContent="OTP requested. Check your SMS. If it does not arrive, contact the hospital help desk."}
+ catch(e){$("authStatus").textContent=e.message}
+ finally{$("sendOtp").disabled=false}
+};
+$("verifyOtp").onclick=async()=>{
+ $("verifyOtp").disabled=true;$("authStatus").textContent="Verifying…";
+ try{await post("/api/patient/verify-otp",{phone_number:$("phone").value.trim(),otp:$("otp").value.trim()});verified=true;$("lookupPanel").classList.remove("hidden");$("authStatus").textContent="Mobile number verified.";$("verifyOtp").disabled=true;$("sendOtp").disabled=true}
+ catch(e){$("authStatus").textContent=e.message;$("verifyOtp").disabled=false}
+};
+function makeFeedbackForm(rx,med){
+ const box=document.createElement("div");box.className="med";
+ const h=document.createElement("h3");h.textContent=med.medicine||"Prescribed medicine";box.appendChild(h);
+ const detail=document.createElement("p");detail.className="muted";detail.textContent=[med.strength,med.dose,med.route_frequency,med.duration].filter(Boolean).join(" · ");box.appendChild(detail);
+ const form=document.createElement("form");form.className="grid";
+ form.innerHTML=
+ '<label>How are your symptoms now?<select name="overall_outcome" required><option value="">Choose</option><option value="much_better">Much better</option><option value="better">Better</option><option value="same">No change</option><option value="worse">Worse</option><option value="much_worse">Much worse</option><option value="uncertain">Not sure</option></select></label>'+
+ '<label>Symptom score before treatment (0–10)<input name="symptom_score_before" type="number" min="0" max="10" required></label>'+
+ '<label>Symptom score now (0–10)<input name="symptom_score_now" type="number" min="0" max="10" required></label>'+
+ '<label>How much of the medicine did you take?<select name="adherence" required><option value="">Choose</option><option value="all">All prescribed doses</option><option value="most">Most doses</option><option value="half">About half</option><option value="few">Only a few</option><option value="none">None</option><option value="not_started">Not started</option></select></label>'+
+ '<label class="check"><input name="side_effects" type="checkbox"> I experienced a possible side effect</label>'+
+ '<label>Side-effect severity<select name="side_effect_severity"><option value="none">None</option><option value="mild">Mild</option><option value="moderate">Moderate</option><option value="severe">Severe</option></select></label>'+
+ '<label class="wide">Describe the side effect, when it started, and whether it is continuing<textarea name="side_effect_details" maxlength="1500" placeholder="Optional details"></textarea></label>'+
+ '<label class="check"><input name="stopped_medicine" type="checkbox"> I stopped taking this medicine</label>'+
+ '<label class="check"><input name="urgent_care" type="checkbox"> I needed urgent medical care / hospital visit</label>'+
+ '<label class="check wide"><input name="research_consent" type="checkbox"> I agree that my feedback may be included in de-identified research and medicine-outcome analysis. This is optional and does not affect my care.</label>'+
+ '<div class="wide row"><button class="btn" type="submit">Submit feedback</button><span class="status" aria-live="polite"></span></div>';
+ form.onsubmit=async e=>{
+  e.preventDefault();const button=form.querySelector("button");const status=form.querySelector(".status");button.disabled=true;status.textContent="Saving feedback…";
+  const fd=new FormData(form),body={};
+  fd.forEach((v,k)=>body[k]=v);
+  body.side_effects=form.elements.side_effects.checked;
+  body.stopped_medicine=form.elements.stopped_medicine.checked;
+  body.urgent_care=form.elements.urgent_care.checked;
+  body.research_consent=form.elements.research_consent.checked;
+  body.prescription_id=rx.prescription_id;body.drug_index=med.drug_index;
+  body.registration_number=registration;body.phone_number=$("phone").value.trim();
+  body.submission_id=(window.crypto&&crypto.randomUUID)?crypto.randomUUID():"";
+  try{const result=await post("/api/patient/feedback",body);status.textContent=result.message||"Feedback saved.";form.querySelectorAll("input,select,textarea,button").forEach(x=>x.disabled=true)}
+  catch(err){status.textContent=err.message;button.disabled=false}
+ };
+ box.appendChild(form);return box;
+}
+function showRecords(items){
+ const holder=$("records");holder.replaceChildren();
+ if(!items.length){const p=document.createElement("p");p.textContent="No prescriptions were found for these details. Check the registration number or contact the hospital help desk.";holder.appendChild(p);return}
+ items.forEach(rx=>{
+  const card=document.createElement("article");card.className="rx";
+  const title=document.createElement("h3");title.textContent="Prescription · "+new Date(rx.date).toLocaleString();card.appendChild(title);
+  const meta=document.createElement("p");meta.className="muted";meta.textContent=[rx.department,rx.opd,rx.doctor,rx.diagnosis].filter(Boolean).join(" · ");card.appendChild(meta);
+  if(rx.patient_name){const p=document.createElement("p");p.textContent="Patient: "+rx.patient_name;card.appendChild(p)}
+  const advice=document.createElement("p");advice.textContent=rx.advice||"";card.appendChild(advice);
+  (rx.medications||[]).forEach(m=>card.appendChild(makeFeedbackForm(rx,m)));
+  holder.appendChild(card);
+ });
+ $("recordsPanel").classList.remove("hidden");
+}
+$("lookup").onclick=async()=>{
+ if(!verified){$("lookupStatus").textContent="Verify your mobile number first.";return}
+ registration=$("registration").value.trim();if(!registration){$("lookupStatus").textContent="Enter your hospital registration number.";return}
+ $("lookup").disabled=true;$("lookupStatus").textContent="Searching…";
+ try{const d=await post("/api/patient/records",{registration_number:registration});showRecords(d.records||[]);$("lookupStatus").textContent=(d.records||[]).length+" prescription(s) found."}
+ catch(e){$("lookupStatus").textContent=e.message}
+ finally{$("lookup").disabled=false}
+};
+$("logout").onclick=async()=>{try{await post("/api/patient/logout",{})}catch(e){}verified=false;registration="";$("lookupPanel").classList.add("hidden");$("recordsPanel").classList.add("hidden");$("records").replaceChildren();$("phone").value="";$("otp").value="";$("authStatus").textContent="Signed out.";$("sendOtp").disabled=false;$("verifyOtp").disabled=false};
+})();
+</script>
+</body>
+</html>
