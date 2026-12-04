@@ -148,11 +148,13 @@ def _ensure_hospital_schema() -> None:
                 display_name TEXT,
                 strength TEXT,
                 dose_text TEXT,
+                indication TEXT NOT NULL DEFAULT '',
                 route_frequency TEXT,
                 duration_text TEXT,
                 PRIMARY KEY (prescription_id, drug_index)
             )
         """)
+        conn.execute(f"""ALTER TABLE {SCHEMA}.prescription_drugs ADD COLUMN IF NOT EXISTS indication TEXT NOT NULL DEFAULT ''""")
         conn.execute(f"""
             CREATE INDEX IF NOT EXISTS rxdesk_hospital_drug_idx
             ON {SCHEMA}.prescription_drugs (generic_name, prescription_id)
@@ -239,7 +241,8 @@ def index_prescription_for_hospital(payload: dict[str, Any], prescription_id: st
     phone = _normal_phone(mobile)
     registration_hash = _hash("registration", registration)
     phone_hash = _hash("phone", phone)
-    patient_key = _hash("patient", registration + "|" + phone)
+    facility_id = _clean(os.getenv("RXDESK_FACILITY_ID"), 100) or "default"
+    patient_key = _hash("patient", facility_id + "|" + registration)
     patient_id = str(uuid.UUID(str(prescription_id)))
 
     try:
@@ -282,12 +285,13 @@ def index_prescription_for_hospital(payload: dict[str, Any], prescription_id: st
                 conn.execute(f"""
                     INSERT INTO {SCHEMA}.prescription_drugs
                         (prescription_id, drug_index, generic_name, display_name, strength,
-                         dose_text, route_frequency, duration_text)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                         dose_text, indication, route_frequency, duration_text)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
                 """, (
                     patient_id, index, generic, display,
                     _clean(item.get("strength"), 100),
                     _clean(item.get("dose") or item.get("dose_text"), 120),
+                    _clean(item.get("indication") or payload.get("diagnosis") or (payload.get("clinical") or {}).get("diagnosis"), 500),
                     _clean(item.get("route_frequency") or item.get("route") or item.get("frequency"), 160),
                     _clean(item.get("duration"), 100)
                 ))
@@ -395,9 +399,10 @@ def _patient_safe_record(prescription_id: str, index_row: tuple) -> dict[str, An
     if not isinstance(medications, list):
         medications = []
     safe_meds = []
-    for med in medications[:40]:
+    for drug_index, med in enumerate(medications[:40]):
         if isinstance(med, dict):
             safe_meds.append({
+                "drug_index": drug_index,
                 "medicine": _clean(med.get("medicine") or med.get("name") or med.get("drug"), 200),
                 "strength": _clean(med.get("strength"), 100),
                 "dose": _clean(med.get("dose") or med.get("dose_text"), 120),
@@ -632,6 +637,7 @@ def register_routes(app):
         if error:
             return error
         department = _clean(request.args.get("department"), 120)
+        _ensure_hospital_schema()
         if not department:
             return jsonify(items=[])
         with _db() as conn:
@@ -645,6 +651,7 @@ def register_routes(app):
             return error
         department = _clean(request.args.get("department"), 120)
         opd = _clean(request.args.get("opd"), 120)
+        _ensure_hospital_schema()
         if not department or not opd:
             return jsonify(items=[])
         with _db() as conn:
@@ -662,6 +669,7 @@ def register_routes(app):
         department = _clean(request.args.get("department"), 120)
         opd = _clean(request.args.get("opd"), 120)
         doctor = _clean(request.args.get("doctor"), 160)
+        _ensure_hospital_schema()
         if not department:
             return jsonify(error="Select a department first."), 400
         clauses = ["department=%s"]
@@ -738,6 +746,47 @@ def register_routes(app):
             app.logger.exception("Hospital patient record could not be loaded")
             return jsonify(error="Patient record is temporarily unavailable."), 503
 
+    @app.get("/api/hospital-admin/safety-alerts")
+    def hospital_admin_safety_alerts():
+        error = _admin_error()
+        if error:
+            return error
+        try:
+            _ensure_hospital_schema()
+            with _db() as conn:
+                rows = conn.execute(f"""
+                    SELECT alert_id, feedback_id, prescription_id, patient_key, severity, status, created_at
+                    FROM {SCHEMA}.safety_alerts ORDER BY created_at DESC LIMIT 200
+                """).fetchall()
+            return jsonify(items=[{
+                "alert_id": str(row[0]), "feedback_id": str(row[1]),
+                "prescription_id": str(row[2]), "patient_ref": bytes(row[3]).hex(),
+                "severity": row[4], "status": row[5], "created_at": row[6].isoformat()
+            } for row in rows])
+        except Exception:
+            app.logger.exception("Hospital safety alert queue unavailable")
+            return jsonify(error="Safety alert queue is temporarily unavailable."), 503
+
+    @app.post("/api/hospital-admin/safety-alerts/<uuid:alert_id>/acknowledge")
+    def hospital_admin_acknowledge_alert(alert_id):
+        error = _admin_error()
+        if error:
+            return error
+        try:
+            _ensure_hospital_schema()
+            with _db() as conn:
+                result = conn.execute(f"""
+                    UPDATE {SCHEMA}.safety_alerts
+                    SET status='reviewed', reviewed_at=NOW()
+                    WHERE alert_id=%s AND status='open'
+                """, (str(alert_id),))
+                if result.rowcount == 0:
+                    return jsonify(message="Alert was already reviewed or does not exist."), 200
+            return jsonify(updated=True)
+        except Exception:
+            app.logger.exception("Hospital safety alert status could not be updated")
+            return jsonify(error="Could not update alert status."), 503
+
     @app.get("/api/hospital-admin/analytics")
     def hospital_admin_analytics():
         error = _admin_error()
@@ -759,20 +808,22 @@ def register_routes(app):
             _ensure_hospital_schema()
             with _db() as conn:
                 rows = conn.execute(f"""
-                    SELECT i.department, d.generic_name,
+                    SELECT i.department, d.generic_name, d.indication,
                            COUNT(DISTINCT f.patient_key) AS respondents,
                            COUNT(f.feedback_id) AS feedback_count,
                            COUNT(f.feedback_id) FILTER (WHERE f.overall_outcome IN ('much_better','better')) AS improved,
                            COUNT(f.feedback_id) FILTER (WHERE f.overall_outcome IN ('worse','much_worse')) AS worsened,
                            COUNT(f.feedback_id) FILTER (WHERE f.side_effects IS TRUE) AS side_effect_reports,
                            COUNT(f.feedback_id) FILTER (WHERE f.side_effect_severity='severe' OR f.urgent_care IS TRUE) AS serious_reports,
-                           AVG((f.symptom_score_before - f.symptom_score_now)::NUMERIC) AS mean_score_change
+                           AVG((f.symptom_score_before - f.symptom_score_now)::NUMERIC) AS mean_score_change,
+                           AVG(CASE WHEN f.adherence='all' THEN 1.0 ELSE 0.0 END) AS full_adherence_rate,
+                           COUNT(f.feedback_id) FILTER (WHERE f.stopped_medicine IS TRUE) AS stopped_count
                     FROM {SCHEMA}.prescription_drugs d
                     JOIN {SCHEMA}.prescription_index i ON i.prescription_id=d.prescription_id
                     JOIN {SCHEMA}.feedback f
                       ON f.prescription_id=d.prescription_id AND f.drug_index=d.drug_index
                     WHERE {where}
-                    GROUP BY i.department, d.generic_name
+                    GROUP BY i.department, d.generic_name, d.indication
                     ORDER BY respondents DESC, d.generic_name
                     LIMIT 300
                 """, params).fetchall()
@@ -787,7 +838,7 @@ def register_routes(app):
                 centre = (p + z*z/(2*n)) / denominator if n else 0
                 margin = (z * ((p*(1-p)/n + z*z/(4*n*n)) ** 0.5)) / denominator if n else 0
                 items.append({
-                    "department": row[0], "drug": row[1], "research_respondents": int(row[2] or 0),
+                    "department": row[0], "drug": row[1], "indication": row[2] or "", "research_respondents": int(row[3] or 0),
                     "feedback_count": n, "improved": improved,
                     "improved_percent": round(p*100, 1) if n else None,
                     "improved_ci95_low": round(max(0, centre-margin)*100, 1) if n else None,
@@ -795,7 +846,10 @@ def register_routes(app):
                     "worsened": int(row[5] or 0),
                     "side_effect_reports": int(row[6] or 0),
                     "serious_reports": int(row[7] or 0),
-                    "mean_symptom_score_change": round(float(row[8]), 2) if row[8] is not None else None
+                    "mean_symptom_score_change": round(float(row[8]), 2) if row[8] is not None else None,
+                    "full_adherence_percent": round(float(row[9]) * 100, 1) if row[9] is not None else None,
+                    "stopped_count": int(row[10] or 0),
+                    "stopped_percent": round(int(row[10] or 0) / n * 100, 1) if n else None
                 })
             return jsonify(
                 items=items,
