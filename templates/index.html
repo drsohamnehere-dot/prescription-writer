@@ -11,8 +11,19 @@
 <main class="wrap">
 <section class="panel">
 <h2>Patient details</h2><div class="grid">
-<label>Patient name<input id="pname" autocomplete="off"></label><label>Age<input id="age" type="number" min="0"></label><label>Sex<select id="sex"><option value="">Select</option><option>Female</option><option>Male</option><option>Other</option></select></label><label>Mobile<input id="mobile" inputmode="tel"></label><label class="wide">Address<textarea id="address" rows="2"></textarea></label>
+<label>Patient name<input id="pname" autocomplete="off"></label><label>Age<input id="age" type="number" min="0"></label><label>Sex<select id="sex"><option value="">Select</option><option>Female</option><option>Male</option><option>Other</option></select></label><label>Mobile<input id="mobile" inputmode="tel"></label><label>Hospital registration number<input id="registrationNumber" autocomplete="off" placeholder="Hospital MRN / registration"></label><label class="wide">Address<textarea id="address" rows="2"></textarea></label>
 </div></section>
+<section class="panel">
+<h2>Hospital &amp; OPD details</h2>
+<div class="grid">
+<label>Department<select id="hospitalDepartment"><option value="">Select department</option><option>Medicine</option><option>Surgery</option><option>ENT</option><option>Ophthalmology</option><option>Orthopaedics</option><option>Paediatrics</option><option>Obstetrics &amp; Gynaecology</option><option>Radiology</option><option>Anaesthesia</option><option>Pathology</option><option>Microbiology</option></select></label>
+<label>OPD / Unit<input id="hospitalOpd" placeholder="e.g. Medicine OPD 2"></label>
+<label>Doctor name<input id="doctorName" placeholder="Treating doctor"></label>
+<label>Follow-up date<input id="followupDate" type="date"></label>
+<label class="wide">Clinical storage access key<input id="clinicalToken" type="password" autocomplete="off" placeholder="Provided by hospital IT / authorised administrator"></label>
+</div>
+<p class="hint">Pilot configuration: the access key is sent only to the server over HTTPS and is not saved in the browser. Production must replace this shared key with individual staff logins and role-based permissions.</p>
+</section>
 <section class="panel">
 <h2>Patient presentation · multilingual voice input</h2>
 <div class="grid"><label>Recognition language<select id="lang">
@@ -29,6 +40,12 @@
 </div><div class="actions noprint" style="margin-top:12px"><button class="btn alt" id="review">Review presentation for safety prompts</button></div><div id="reviewout" aria-live="polite"></div></section>
 <section class="panel">
 <h2>Medication plan · entered and verified by prescriber</h2><div id="meds"></div><div class="actions noprint"><button class="btn alt" id="addmed">＋ Add medicine</button></div><label class="wide" style="margin-top:14px">Advice / follow-up<textarea id="advice"></textarea></label>
+</section>
+<section class="panel">
+<h2>Save verified prescription</h2>
+<p class="hint">Save the clinician-reviewed prescription to the encrypted hospital record. Patient portal lookup becomes available only when registration number, registered mobile, department, OPD and doctor details are present.</p>
+<div class="actions noprint"><button class="btn" id="savePrescription">Save prescription to hospital record</button><span class="status" id="saveStatus" aria-live="polite"></span></div>
+<div id="saveResult" class="alert" hidden></div>
 </section>
 <section class="panel">
 <h2>Prescription preview</h2><p class="hint">Review every field before printing or signing.</p><div class="actions noprint"><button class="btn" onclick="window.print()">Print / Save as PDF</button><button class="btn alt" id="reset">Reset form</button></div>
@@ -49,7 +66,11 @@ $('mic').onclick=startRecording;
 $('stop').onclick=()=>{if(mediaRecorder&&recording){$('stop').disabled=true;setStatus('Finishing recording…');mediaRecorder.stop()}};
 $('clear').onclick=()=>{$('transcript').value='';audioBlob=null;setStatus('Transcript cleared')};
 $('lang').onchange=()=>{if(recording){mediaRecorder.stop();setStatus('Recording stopped. Change language, then record again.')}};
-$('analyze').onclick=async()=>{const transcript=$('transcript').value.trim();if(!transcript){$('aiStatus').textContent='Record or type the presentation first.';return}$('analyze').disabled=true;$('aiStatus').textContent='AI is preparing a draft…';$('aiOutput').value='';const context={age:$('age').value,sex:$('sex').value,history:$('history').value,vitals:{BP:$('bp').value,pulse:$('pulse').value,temperature:$('temp').value,SpO2:$('spo2').value},examination:$('exam').value};try{const r=await fetch('/api/analyze',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({transcript,context})});const d=await r.json();if(!r.ok)throw new Error(d.error||'Analysis failed');$('aiOutput').value=d.analysis||'';$('aiStatus').textContent='Draft ready — verify before use ✓'}catch(e){$('aiStatus').textContent=e.message}finally{$('analyze').disabled=false}};
+$('analyze').onclick=async()=>{const transcript=$('transcript').value.trim();if(!transcript){$('aiStatus').textContent='Record or type the presentation first.';return}$('analyze').disabled=true;$('aiStatus').textContent='AI is preparing a draft…';$('aiOutput').value='';const context={age:$('age').value,sex:$('sex').value,history:$('history').value,vitals:{BP:$('bp').value,pulse:$('pulse').value,temperature:$('temp').value,SpO2:$('spo2').value},examination:$('exam').value};try{const clinicalToken=$('clinicalToken').value.trim();
+   if(!clinicalToken){$('aiStatus').textContent='Enter the hospital clinical storage access key first.';$('analyze').disabled=false;return;}
+   const meds=Array.from(document.querySelectorAll('#meds .medrow')).map(row=>{const v=Array.from(row.querySelectorAll('input')).map(x=>x.value.trim());return {medicine:v[0]||'',generic_name:v[0]||'',strength:v[1]||'',dose:v[2]||'',route_frequency:v[3]||'',duration:v[4]||''}}).filter(x=>x.medicine);
+   const caseSnapshot={patient:{name:$('pname').value,age:$('age').value,sex:$('sex').value,mobile:$('mobile').value,registration_number:$('registrationNumber').value},hospital:{department:$('hospitalDepartment').value,opd:$('hospitalOpd').value,doctor_name:$('doctorName').value,follow_up_date:$('followupDate').value},presentation:transcript,clinical:{hpi:$('hpi').value,history:$('history').value,diagnosis:$('diagnosis').value,examination:$('exam').value,investigations:$('investigations').value,advice:$('advice').value,vitals:context.vitals},medications:meds};
+   const r=await fetch('/api/analyze',{method:'POST',headers:{'Content-Type':'application/json','X-RxDesk-Clinical-Token':clinicalToken},body:JSON.stringify({transcript,context,case_snapshot:caseSnapshot})});const d=await r.json();if(!r.ok)throw new Error(d.error||'Analysis failed');$('aiOutput').value=d.analysis||'';$('aiStatus').textContent='Draft ready — verify before use ✓'}catch(e){$('aiStatus').textContent=e.message}finally{$('analyze').disabled=false}};
 $('useHpi').onclick=()=>{const v=$('aiOutput').value;const m=v.match(/2\) HPI draft([\s\S]*?)(?=\n\s*3\)|$)/i);if(m){$('hpi').value=m[1].trim()}else{$('hpi').value=v;$('aiStatus').textContent='Copied full draft; edit the HPI field to keep only HPI.'}};
 $('review').onclick=()=>{const t=$('transcript').value.toLowerCase();const prompts=[];const checks=[['chest pain','Chest pain mentioned: assess urgently in clinical context.'],['breathlessness','Breathlessness mentioned: assess severity, oxygenation and urgency.'],['one sided weakness','Possible focal neurological deficit: urgent stroke assessment if sudden.'],['slurred speech','Speech change mentioned: urgent assessment if acute.'],['fainting','Fainting mentioned: assess ABCs, vitals, ECG and cause.'],['pregnant','Pregnancy mentioned: verify pregnancy status and medication safety.'],['allergy','Allergy mentioned: document the exact substance and reaction.'],['suicid','Possible self-harm risk term: perform immediate appropriate safety assessment.']];checks.forEach(([k,v])=>{if(t.includes(k))prompts.push(v)});$('reviewout').innerHTML=prompts.length?'<div class="alert"><strong>Review prompts — not diagnoses</strong><ul>'+prompts.map(x=>'<li>'+x+'</li>').join('')+'</ul>Confirm directly with the patient. This simple keyword check can miss urgent conditions.</div>':'<p class="hint">No configured keyword prompts found. This does not rule out an emergency or disease.</p>'};
 function addMed(){const d=document.createElement('div');d.className='medrow';d.innerHTML='<label>Medicine<input placeholder="Name"></label><label>Strength<input placeholder="e.g. 500 mg"></label><label>Dose<input placeholder="e.g. 1 tablet"></label><label>Route / frequency<input placeholder="e.g. oral, BD"></label><label>Duration<input placeholder="e.g. 5 days"></label>';$('meds').appendChild(d)}
@@ -94,11 +115,46 @@ $('reset').onclick=()=>{if(confirm('Clear all entered fields?')){document.queryS
   try{
    const r=await fetch('/api/analyze',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({transcript,context})});
    const d=await r.json();if(!r.ok)throw new Error(d.error||'Analysis failed');
-   $('aiOutput').value=d.analysis||'';renderReferenceMatches(d.matches||[]);
+   $('aiOutput').value=d.analysis||'';const caseField=document.getElementById('analysisCaseId');if(caseField)caseField.value=d.analysis_case_id||'';renderReferenceMatches(d.matches||[]);
    $('aiStatus').textContent='Draft ready — clinician verification required ✓';
   }catch(e){$('aiStatus').textContent=e.message;}
   finally{$('analyze').disabled=false;}
  };
  refreshStatus();
 })();
-</script></body></html>
+</script><input type="hidden" id="analysisCaseId" value="">
+<script>
+(function(){
+ const $=id=>document.getElementById(id);
+ $("savePrescription").addEventListener("click",async()=>{
+  const status=$("saveStatus"),result=$("saveResult"),token=$("clinicalToken").value.trim();
+  if(!token){status.textContent="Enter the clinical storage access key.";return}
+  if(!$("registrationNumber").value.trim()||!$("mobile").value.trim()||!$("hospitalDepartment").value||!$("hospitalOpd").value.trim()||!$("doctorName").value.trim()){
+   status.textContent="Complete registration number, mobile, department, OPD and doctor details.";return
+  }
+  const medications=Array.from(document.querySelectorAll("#meds .medrow")).map(row=>{
+   const v=Array.from(row.querySelectorAll("input")).map(x=>x.value.trim());
+   return {medicine:v[0]||"",generic_name:v[0]||"",strength:v[1]||"",dose:v[2]||"",route_frequency:v[3]||"",duration:v[4]||"",indication:$("diagnosis").value.trim()};
+  }).filter(x=>x.medicine);
+  if(!medications.length){status.textContent="Add at least one medicine before saving.";return}
+  const payload={
+   prescriptionId:(window.crypto&&crypto.randomUUID)?crypto.randomUUID():undefined,
+   analysisCaseId:$("analysisCaseId").value||undefined,
+   patient:{name:$("pname").value.trim(),age:$("age").value,sex:$("sex").value,mobile:$("mobile").value.trim(),registration_number:$("registrationNumber").value.trim()},
+   hospital:{department:$("hospitalDepartment").value,opd:$("hospitalOpd").value.trim(),doctor_name:$("doctorName").value.trim(),follow_up_date:$("followupDate").value||null},
+   department:$("hospitalDepartment").value,diagnosis:$("diagnosis").value,
+   clinical:{hpi:$("hpi").value,history:$("history").value,diagnosis:$("diagnosis").value,examination:$("exam").value,investigations:$("investigations").value,advice:$("advice").value,vitals:{BP:$("bp").value,pulse:$("pulse").value,temperature:$("temp").value,SpO2:$("spo2").value}},
+   presentation:$("transcript").value,analysis:$("aiOutput").value,medications:medications,advice:$("advice").value
+  };
+  $("savePrescription").disabled=true;status.textContent="Saving encrypted prescription…";result.hidden=true;
+  try{
+   const r=await fetch("/api/prescriptions",{method:"POST",headers:{"Content-Type":"application/json","X-RxDesk-Clinical-Token":token},body:JSON.stringify(payload)});
+   const d=await r.json();if(!r.ok)throw new Error(d.error||"Prescription could not be saved.");
+   status.textContent="Prescription saved ✓";result.hidden=false;
+   result.textContent="Prescription reference: "+d.prescription_id+". "+(d.patient_portal_ready?"Patient portal indexing is ready. Patient can open https://prescription-writer.onrender.com/patient and verify their registered mobile number.":"Saved, but patient portal indexing is not enabled: "+(d.index_reason||"check hospital registration details"));
+  }catch(e){status.textContent=e.message}
+  finally{$("savePrescription").disabled=false}
+ });
+})();
+</script>
+</body></html>
