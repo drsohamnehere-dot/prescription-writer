@@ -632,7 +632,7 @@ def register_routes(app):
         try:
             _ensure_hospital_schema()
             with _db() as conn:
-                rows = conn.execute(f"undefined").fetchall()
+                rows = conn.execute(f"SELECT DISTINCT department FROM {SCHEMA}.prescription_index WHERE facility_id=%s ORDER BY department", (_clean(os.getenv("RXDESK_FACILITY_ID"), 100) or "default",)).fetchall()
             return jsonify(items=[row[0] for row in rows])
         except Exception:
             app.logger.exception("Hospital department list unavailable")
