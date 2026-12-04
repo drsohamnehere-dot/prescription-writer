@@ -1,0 +1,20 @@
+[functions.request-patient-otp]
+verify_jwt = false
+
+[functions.get-facilities]
+verify_jwt = false
+
+[functions.claim-patient-link]
+verify_jwt = true
+
+[functions.register-patient]
+verify_jwt = true
+
+[functions.issue-prescription]
+verify_jwt = true
+
+[functions.amend-prescription]
+verify_jwt = true
+
+[functions.refresh-analytics]
+verify_jwt = false

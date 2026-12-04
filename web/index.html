@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#0b5c58" />
+    <meta name="description" content="A secure hospital prescription and treatment follow-up portal." />
+    <title>CareScript · Hospital prescription portal</title>
+  </head>
+  <body>
+    <div id="app"><div class="boot">Opening the portal…</div></div>
+    <div id="toast-root" aria-live="polite" aria-atomic="true"></div>
+    <script type="module" src="/src/main.js"></script>
+    <script>
+      if (window.location.protocol === "file:") {
+        document.querySelector("#app").innerHTML = `
+          <main style="max-width:620px;margin:12vh auto;padding:2rem;font:16px/1.6 system-ui,sans-serif;color:#173b3a">
+            <p style="font-size:13px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#087e78">CareScript setup</p>
+            <h1>This portal needs a web server</h1>
+            <p>You opened the HTML file directly. That skips the app startup and database connection, so the page cannot load this way.</p>
+            <p>For a local preview, open PowerShell in the <code>web</code> folder and run <code>npm install</code>, then <code>npm run dev</code>. Open the local address it prints.</p>
+            <p>For the live version, open the Render website URL after the project is deployed and connected to Supabase.</p>
+          </main>`;
+        document.querySelector('script[type="module"][src="/src/main.js"]')?.remove();
+      }
+    </script>
+  </body>
+</html>
