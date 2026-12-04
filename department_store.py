@@ -84,7 +84,7 @@ def _cipher() -> Fernet:
 
 
 def _connection():
-    return psycopg.connect(_database_url(), connect_timeout=8, sslmode="require")
+    return psycopg.connect(_database_url(), connect_timeout=8, sslmode="require", prepare_threshold=None)
 
 
 def ensure_schema() -> None:
