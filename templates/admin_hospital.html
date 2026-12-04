@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DoctorDesk · Hospital Admin & Research</title>
+<style>
+:root{font-family:Inter,system-ui,-apple-system,Segoe UI,Arial,sans-serif;color:#172638;background:#f3f6fa}
+*{box-sizing:border-box}body{margin:0}header{background:#123b62;color:#fff;padding:22px max(18px,calc((100% - 1180px)/2))}
+header h1{margin:0;font-size:25px}header p{margin:6px 0 0;color:#d8e8f6}
+main{max-width:1180px;margin:22px auto;padding:0 16px}.nav{display:flex;gap:8px;flex-wrap:wrap;margin:14px 0}
+.nav button{border:1px solid #cbd5e1;background:white;border-radius:9px;padding:10px 14px;font-weight:700;cursor:pointer}
+.nav button.active{background:#123b62;color:white;border-color:#123b62}
+.panel{background:#fff;border:1px solid #e0e7ef;border-radius:14px;padding:18px;margin:14px 0;box-shadow:0 2px 10px #10203008}
+h2{font-size:18px;margin:0 0 12px}h3{font-size:16px;margin:12px 0}p{line-height:1.5}.muted{color:#64748b;font-size:13px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px}label{display:block;font-size:13px;font-weight:650;color:#44546a}
+select,input{width:100%;padding:11px;margin-top:6px;border:1px solid #cbd5e1;border-radius:9px;background:white;font:inherit}
+.btn{border:0;border-radius:9px;padding:10px 15px;background:#145b91;color:#fff;font-weight:700;cursor:pointer}.btn.alt{background:#e8eef5;color:#193b5a}.btn:disabled{opacity:.5}
+.row{display:flex;gap:9px;flex-wrap:wrap;align-items:center}.status{font-size:13px;color:#31516e}.list{display:grid;gap:8px}
+.item{border:1px solid #e2e8f0;border-radius:10px;padding:12px;display:flex;justify-content:space-between;gap:10px;align-items:center}
+.item button{white-space:nowrap}.hidden{display:none!important}
+.tablewrap{overflow:auto;border:1px solid #e2e8f0;border-radius:10px}table{width:100%;border-collapse:collapse;min-width:780px;background:white}
+th,td{text-align:left;padding:11px;border-bottom:1px solid #edf1f5;font-size:13px;vertical-align:top}th{background:#f7f9fc;position:sticky;top:0}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f7f9fc;padding:12px;border-radius:8px;font-size:12px}
+.notice{background:#fff5e8;border:1px solid #f3d19c;border-radius:10px;padding:13px;font-size:13px;line-height:1.5}
+.metric{font-size:23px;font-weight:750;margin-top:5px}.metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}.metricbox{background:#f7f9fc;border:1px solid #e5ebf2;border-radius:10px;padding:13px}
+@media(max-width:600px){header h1{font-size:21px}.panel{padding:14px}.item{align-items:flex-start;flex-direction:column}}
+</style>
+</head>
+<body>
+<header><h1>DoctorDesk · Hospital Admin & Research</h1><p>Department, OPD, doctor, patient records and medicine outcome analysis</p></header>
+<main>
+<div class="notice"><strong>Confidential clinical system.</strong> Patient-level records are accessible only to authorised hospital staff. Research analytics below include only feedback with explicit de-identified research consent. The results are observational, not proof of treatment causality.</div>
+<div class="nav"><button class="active" data-tab="records">Patient records</button><button data-tab="analytics">Drug effectiveness analysis</button><button data-tab="safety">Safety alerts</button></div>
+<section id="recordsTab" class="panel">
+<h2>Patient record explorer</h2>
+<div class="grid">
+<label>1. Department<select id="department"><option value="">Select department</option></select></label>
+<label>2. OPD<select id="opd" disabled><option value="">Select OPD</option></select></label>
+<label>3. Doctor<select id="doctor" disabled><option value="">Select doctor</option></select></label>
+</div>
+<p class="muted">Select a department first, then narrow by OPD and treating doctor. Patient list entries use pseudonymous references.</p>
+<div id="patients" class="list"></div>
+<div id="patientDetail" class="hidden"></div>
+</section>
+<section id="analyticsTab" class="panel hidden">
+<h2>Drug effectiveness & outcomes</h2>
+<p class="muted">Filter by department and date. Drug results are grouped by documented generic name and indication. Small samples and incomplete follow-up can make percentages unstable.</p>
+<div class="grid">
+<label>Department<select id="analyticsDepartment"><option value="">All departments</option></select></label>
+<label>From date<input id="fromDate" type="date"></label>
+<label>To date<input id="toDate" type="date"></label>
+</div>
+<div class="row" style="margin:12px 0"><button class="btn" id="runAnalytics">Run analysis</button><span id="analyticsStatus" class="status"></span></div>
+<div class="tablewrap"><table><thead><tr><th>Department</th><th>Drug</th><th>Indication</th><th>Research respondents</th><th>Improved</th><th>95% CI</th><th>Mean symptom score improvement</th><th>Full adherence</th><th>Side-effect reports</th><th>Serious reports</th><th>Stopped</th></tr></thead><tbody id="analyticsRows"><tr><td colspan="11">Run analysis to load outcomes.</td></tr></tbody></table></div>
+<div class="notice" style="margin-top:12px" id="interpretation">No clinical efficacy conclusion is generated automatically. Review baseline severity, patient selection, concomitant therapies, adherence, missing follow-up and indication before interpreting differences.</div>
+</section>
+<section id="safetyTab" class="panel hidden">
+<h2>Patient safety alerts</h2>
+<p class="muted">Severe side-effect reports and patient reports of urgent care appear here for prompt clinical review. This queue does not replace direct emergency care or formal pharmacovigilance reporting.</p>
+<div id="alerts" class="list">Loading alerts…</div>
+</section>
+</main>
+<script>
+(function(){
+const $=id=>document.getElementById(id);
+const esc=v=>String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+async function get(url){
+ const r=await fetch(url,{credentials:"same-origin",cache:"no-store"});const d=await r.json().catch(()=>({error:"Unexpected server response."}));
+ if(!r.ok)throw new Error(d.error||("Request failed: "+r.status));return d;
+}
+async function post(url,data){const r=await fetch(url,{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify(data||{})});const d=await r.json().catch(()=>({error:"Unexpected response."}));if(!r.ok)throw new Error(d.error||"Request failed.");return d;}
+function selectOptions(el,items,placeholder){el.replaceChildren();const first=document.createElement("option");first.value="";first.textContent=placeholder;el.appendChild(first);(items||[]).forEach(v=>{const o=document.createElement("option");o.value=v;o.textContent=v;el.appendChild(o)});el.disabled=!(items||[]).length}
+document.querySelectorAll(".nav button").forEach(b=>b.onclick=()=>{document.querySelectorAll(".nav button").forEach(x=>x.classList.toggle("active",x===b));["records","analytics","safety"].forEach(tab=>$(tab+"Tab").classList.toggle("hidden",tab!==b.dataset.tab));if(b.dataset.tab==="safety")loadAlerts()});
+async function loadDepartments(){
+ try{const d=await get("/api/hospital-admin/departments");selectOptions($("department"),d.items,"Select department");selectOptions($("analyticsDepartment"),d.items,"All departments")}
+ catch(e){$("patients").textContent=e.message}
+}
+$("department").onchange=async()=>{
+ const dept=$("department").value;selectOptions($("opd"),[],"Select OPD");selectOptions($("doctor"),[],"Select doctor");$("patients").replaceChildren();$("patientDetail").classList.add("hidden");if(!dept)return;
+ try{const d=await get("/api/hospital-admin/opds?department="+encodeURIComponent(dept));selectOptions($("opd"),d.items,"All OPDs");loadPatients()}
+ catch(e){$("patients").textContent=e.message}
+};
+$("opd").onchange=async()=>{
+ const dept=$("department").value,opd=$("opd").value;selectOptions($("doctor"),[],"All doctors");if(!opd){loadPatients();return}
+ try{const d=await get("/api/hospital-admin/doctors?department="+encodeURIComponent(dept)+"&opd="+encodeURIComponent(opd));selectOptions($("doctor"),d.items,"All doctors");loadPatients()}
+ catch(e){$("patients").textContent=e.message}
+};
+$("doctor").onchange=loadPatients;
+async function loadPatients(){
+ const dept=$("department").value;if(!dept)return;
+ $("patients").textContent="Loading patient list…";$("patientDetail").classList.add("hidden");
+ const params=new URLSearchParams({department:dept,opd:$("opd").value,doctor:$("doctor").value});
+ try{
+  const d=await get("/api/hospital-admin/patients?"+params.toString());$("patients").replaceChildren();
+  if(!d.items.length){$("patients").textContent="No patient records match these filters.";return}
+  d.items.forEach(p=>{
+   const item=document.createElement("div");item.className="item";
+   const info=document.createElement("div");const strong=document.createElement("strong");strong.textContent=p.label;info.appendChild(strong);
+   const meta=document.createElement("div");meta.className="muted";meta.textContent=p.prescription_count+" prescription(s) · Last visit "+new Date(p.last_visit).toLocaleString();info.appendChild(meta);
+   const btn=document.createElement("button");btn.className="btn alt";btn.textContent="Open patient record";btn.onclick=()=>loadPatient(p.patient_ref);item.append(info,btn);$("patients").appendChild(item)
+  });
+ }catch(e){$("patients").textContent=e.message}
+}
+async function loadPatient(ref){
+ $("patientDetail").classList.remove("hidden");$("patientDetail").textContent="Loading full patient record…";
+ try{
+  const d=await get("/api/hospital-admin/patient/"+encodeURIComponent(ref));const el=$("patientDetail");el.replaceChildren();
+  const h=document.createElement("h3");h.textContent="Full patient record · "+ref.slice(0,12);el.appendChild(h);
+  (d.prescriptions||[]).forEach(rx=>{
+   const card=document.createElement("div");card.className="item";card.style.display="block";
+   const t=document.createElement("h3");t.textContent="Prescription · "+new Date(rx.created_at).toLocaleString()+" · "+rx.department+" / "+rx.opd+" / "+rx.doctor;card.appendChild(t);
+   const p=document.createElement("pre");p.textContent=JSON.stringify(rx.record,null,2);card.appendChild(p);el.appendChild(card);
+  });
+  const fh=document.createElement("h3");fh.textContent="Patient feedback history";el.appendChild(fh);
+  (d.feedback||[]).forEach(f=>{
+   const card=document.createElement("div");card.className="item";card.style.display="block";
+   const p=document.createElement("pre");p.textContent=JSON.stringify({submitted_at:f.created_at,prescription_id:f.prescription_id,drug_index:f.drug_index,...f.details},null,2);card.appendChild(p);el.appendChild(card);
+  });
+  if(!(d.prescriptions||[]).length){const p=document.createElement("p");p.textContent="No patient prescriptions found.";el.appendChild(p)}
+ }catch(e){$("patientDetail").textContent=e.message}
+}
+$("runAnalytics").onclick=async()=>{
+ $("runAnalytics").disabled=true;$("analyticsStatus").textContent="Calculating…";
+ const params=new URLSearchParams();if($("analyticsDepartment").value)params.set("department",$("analyticsDepartment").value);if($("fromDate").value)params.set("from",$("fromDate").value);if($("toDate").value)params.set("to",$("toDate").value);
+ try{
+  const d=await get("/api/hospital-admin/analytics?"+params.toString());$("analyticsRows").replaceChildren();
+  if(!d.items.length){$("analyticsRows").innerHTML="<tr><td colspan='11'>No research-consented feedback for these filters yet.</td></tr>"}
+  d.items.forEach(x=>{
+   const tr=document.createElement("tr");
+   const ci=x.improved_ci95_low===null?"—":x.improved_ci95_low+"–"+x.improved_ci95_high+"%";
+   const vals=[x.department,x.drug,x.indication||"Not recorded",x.research_respondents,x.improved_percent===null?"—":x.improved_percent+"%",ci,x.mean_symptom_score_change===null?"—":x.mean_symptom_score_change,x.full_adherence_percent===null?"—":x.full_adherence_percent+"%",x.side_effect_reports,x.serious_reports,x.stopped_percent===null?"—":x.stopped_percent+"%"];
+   vals.forEach(v=>{const td=document.createElement("td");td.textContent=v;tr.appendChild(td)});$("analyticsRows").appendChild(tr)
+  });
+  $("interpretation").textContent=d.interpretation+" "+d.basis;
+  $("analyticsStatus").textContent=d.items.length+" drug/indication group(s) loaded.";
+ }catch(e){$("analyticsStatus").textContent=e.message;$("analyticsRows").innerHTML="<tr><td colspan='11'>"+esc(e.message)+"</td></tr>"}
+ finally{$("runAnalytics").disabled=false}
+};
+async function loadAlerts(){
+ $("alerts").textContent="Loading alerts…";
+ try{
+  const d=await get("/api/hospital-admin/safety-alerts");$("alerts").replaceChildren();
+  if(!d.items.length){$("alerts").textContent="No safety alerts have been reported.";return}
+  d.items.forEach(a=>{
+   const item=document.createElement("div");item.className="item";
+   const info=document.createElement("div");const strong=document.createElement("strong");strong.textContent=a.severity.toUpperCase()+" · "+a.status.toUpperCase();info.appendChild(strong);
+   const p=document.createElement("p");p.className="muted";p.textContent=new Date(a.created_at).toLocaleString()+" · Patient ref "+a.patient_ref.slice(0,10);info.appendChild(p);
+   const actions=document.createElement("div");
+   const view=document.createElement("button");view.className="btn alt";view.textContent="Open patient";view.onclick=()=>{document.querySelector('[data-tab="records"]').click();loadPatient(a.patient_ref)};
+   actions.appendChild(view);
+   if(a.status==="open"){const ack=document.createElement("button");ack.className="btn";ack.textContent="Mark reviewed";ack.onclick=async()=>{try{await post("/api/hospital-admin/safety-alerts/"+a.alert_id+"/acknowledge");loadAlerts()}catch(e){alert(e.message)}};actions.appendChild(ack)}
+   item.append(info,actions);$("alerts").appendChild(item)
+  })
+ }catch(e){$("alerts").textContent=e.message}
+}
+loadDepartments();
+})();
+</script>
+</body>
+</html>
