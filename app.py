@@ -20,9 +20,11 @@ import requests
 from flask import Flask, jsonify, Response, request, g
 from clinical_engine import REFERENCE_RECORDS, REFERENCE_STATUS, rank_reference, replace_reference_from_xlsx
 from department_store import (DEPARTMENTS, department_counts, get_prescription, save_prescription, save_analysis_case, get_analysis_case, list_analysis_cases)
+from hospital_portal import index_prescription_for_hospital, register_hospital_portal
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 20 * 1024 * 1024
+register_hospital_portal(app)
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
 OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
 OPENAI_VISION_MODEL = os.getenv("OPENAI_VISION_MODEL", "gpt-6.1-terra")
@@ -625,6 +627,17 @@ def save_clinical_prescription():
     payload = request.get_json(silent=True) or {}
     try:
         result = save_prescription(payload)
+        try:
+            portal_result = index_prescription_for_hospital(payload, result["prescription_id"])
+            result.update(portal_result)
+        except Exception:
+            # The encrypted prescription is already safely stored. Report the
+            # indexing problem separately so a successful save is not misreported.
+            app.logger.exception("Hospital patient/OPD index could not be updated")
+            result.update({
+                "patient_portal_ready": False,
+                "index_reason": "Prescription saved, but patient portal indexing failed. Contact the hospital administrator before giving the patient a portal reference."
+            })
         return jsonify(result), 201
     except ValueError as exc:
         return jsonify(error=str(exc)), 400
