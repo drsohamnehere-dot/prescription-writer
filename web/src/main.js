@@ -17,6 +17,7 @@ const state = {
   medicineCatalog: [],
   outcomeScales: [],
   patientChallenge: null,
+  patientAccessIssue: null,
   registeredPatient: null,
   patientData: null,
   adminRows: [],
@@ -183,6 +184,7 @@ function patientAccessView() {
       <p class="eyebrow">Patient access · private by phone verification</p>
       <h2>${challenge ? 'Enter your verification code' : 'Find your prescription'}</h2>
       <p class="muted">Your registration number helps locate the record. A one-time code must also be sent to the phone number already recorded by the hospital.</p>
+      ${state.patientAccessIssue ? `<div class="notice warning" role="status">${esc(state.patientAccessIssue)}</div>` : ''}
       <div class="notice warning" style="margin-bottom:1rem">A registration number alone is not enough to open a medical record. If you do not have access to the registered phone, ask the hospital for help.</div>
       ${challenge ? `<form id="patient-verify" class="form-grid">
         <div class="field full"><label for="otp-code">One-time code</label><input id="otp-code" name="token" inputmode="numeric" autocomplete="one-time-code" required minlength="4" maxlength="10" placeholder="Enter the code from your SMS"></div>
@@ -190,10 +192,10 @@ function patientAccessView() {
       </form>
       <p class="small-text">If the details match a record with a mobile number, a code has been sent. The message does not confirm whether a registration number exists.</p>
       <button class="link-button" data-action="restart-patient-access">Use different details</button>` : `<form id="patient-request" class="form-grid">
-        <div class="field full"><label for="facility-id">Hospital / facility</label><select id="facility-id" name="facility_id" required><option value="">Choose your hospital</option>${state.facilities.map((facility)=>`<option value="${esc(facility.id)}">${esc(facility.name)} · ${esc(facility.code)}</option>`).join('')}</select></div>
+        <div class="field full"><label for="facility-id">Hospital / facility</label><select id="facility-id" name="facility_id" required ${state.facilities.length ? '' : 'disabled'}><option value="">${state.facilities.length ? 'Choose your hospital' : 'Hospital directory is not available yet'}</option>${state.facilities.map((facility)=>`<option value="${esc(facility.id)}">${esc(facility.name)} · ${esc(facility.code)}</option>`).join('')}</select></div>
         <div class="field"><label for="patient-reg">Registration number</label><input id="patient-reg" name="registration_number" required autocomplete="off"></div>
         <div class="field"><label for="patient-phone">Registered mobile number</label><input id="patient-phone" name="phone" type="tel" inputmode="tel" required placeholder="+91 98765 43210" autocomplete="tel"></div>
-        <div class="field full"><button class="button" type="submit">Send verification code</button></div>
+        <div class="field full"><button class="button" type="submit" ${state.facilities.length ? '' : 'disabled'}>Send verification code</button></div>
       </form>
       <p class="small-text">Use the mobile number the hospital has on file. Phone numbers are checked privately and never shown in this portal.</p>`}
     </section>`, { narrow: true });
@@ -1102,7 +1104,13 @@ root.addEventListener('click', async (event) => {
   try {
     if (action === 'home') { event.preventDefault(); state.screen='landing'; render(); }
     else if (action === 'open-login') { state.loginRole=button.dataset.role || 'doctor'; state.screen='login'; render(); }
-    else if (action === 'open-patient-access') { state.patientChallenge=null; await loadFacilities(); state.screen='patient-access'; render(); }
+    else if (action === 'open-patient-access') {
+      state.patientChallenge=null; state.patientAccessIssue=null; state.facilities=[];
+      state.screen='patient-access'; render();
+      try { await loadFacilities(); }
+      catch { state.patientAccessIssue='The hospital directory and patient verification service are not connected yet. You can view this portal, but code delivery will not work until the hospital services are deployed.'; }
+      render();
+    }
     else if (action === 'view-doctor') await enterDoctor();
     else if (action === 'view-admin') await enterAdmin();
     else if (action === 'view-patient') await enterPatient();
